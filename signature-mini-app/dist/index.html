@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+  <title>חתימת מאשר</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+</head>
+<body>
+  <main class="card">
+    <div class="heading">
+      <span class="icon">✍️</span>
+      <div><h1>חתימת מאשר</h1><p>חתמו בתוך המסגרת</p></div>
+    </div>
+    <div class="canvas-wrap"><canvas id="signature" aria-label="משטח חתימה"></canvas></div>
+    <p id="status" class="status" role="status"></p>
+    <div class="actions">
+      <button id="clear" class="secondary" type="button">ניקוי</button>
+      <button id="submit" class="primary" type="button" disabled>שליחה לתצוגה מקדימה</button>
+    </div>
+    <p class="note">החתימה לא נשלחת למערכת עד לאישור הסופי בטלגרם.</p>
+  </main>
+  <script src="/app.js"></script>
+</body>
+</html>

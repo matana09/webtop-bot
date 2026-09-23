@@ -1,28 +1,35 @@
+import asyncio
 import logging
-from datetime import date
 from telegram import Update
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
     CommandHandler,
+    MessageHandler,
     TypeHandler,
+    filters,
 )
 
-from config import TELEGRAM_TOKEN
+from config import SIGNATURE_HOST, SIGNATURE_PORT, SIGNATURE_PUBLIC_URL, TELEGRAM_TOKEN
+from cloudflare_tunnel import start_quick_tunnel
 from webtop_service import webtop
-from handlers.start import start_handler, build_start_screen
-from handlers.menu import MAIN_MENU
-from notifier import check_notifications, send_daily_summary, _build_daily_summary, send_evening_schedule, _build_evening_start_screen
+from handlers.start import start_handler, tomorrow_handler, build_start_screen
+from handlers.summary import summary_handler
+from handlers.menu import NAV_LABELS, rebuild_reply_menu, reply_menu
+from notifier import check_notifications, send_daily_summary, send_evening_schedule, _build_evening_start_screen
 from handlers.schedule import schedule_handler
 from handlers.homework import homework_handler
+from handlers.homework_attachments import homework_file_handler
 from handlers.notifications import notifications_handler
 from handlers.messages import messages_handler
+from handlers.signatures import set_signature_public_url, signature_callback_handler
+from signature_server import start_signature_server
 from handlers.discipline import discipline_handler
 from handlers.grades import grades_handler
+from handlers.vacations import vacations_handler
 from handlers.all_info import all_info_handler
-from handlers.debug import debug_handler
 from handlers.auth import auth_gate, describe_update, is_authorized, restricted
-import vacations
+from handlers.nav import menu_command, nav_handler
 
 logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -39,14 +46,32 @@ _ERROR_ALERT = "משהו השתבש, נסה שוב"
 
 
 async def post_init(app: Application):
+    app.bot_data["signature_server"] = start_signature_server(
+        app, asyncio.get_running_loop()
+    )
+    set_signature_public_url(SIGNATURE_PUBLIC_URL)
+    if not SIGNATURE_PUBLIC_URL:
+        try:
+            app.bot_data["signature_tunnel"] = start_quick_tunnel(
+                f"http://{SIGNATURE_HOST}:{SIGNATURE_PORT}",
+                set_signature_public_url,
+            )
+        except Exception as exc:
+            logger.error("Failed to start Cloudflare Quick Tunnel: %s", exc)
     try:
         await webtop._ensure_client()
-        logger.info("Webtop session ready. Student: %s", webtop.student_name)
+        logger.info("Webtop session ready")
     except Exception as exc:
         logger.error("Failed to init Webtop session: %s", exc)
 
 
 async def post_shutdown(app: Application):
+    tunnel = app.bot_data.get("signature_tunnel")
+    if tunnel:
+        tunnel.stop()
+    server = app.bot_data.get("signature_server")
+    if server:
+        server.stop()
     await webtop.close()
 
 
@@ -103,7 +128,10 @@ def main():
             await update.message.reply_text("⚠️ ההתחברות מחדש נכשלה. נסה שוב בעוד רגע.")
             return
         text = build_start_screen(prefix="✅ מחובר מחדש!")
-        await update.message.reply_text(text, parse_mode="HTML", reply_markup=MAIN_MENU)
+        # Same screen /start produces, so it carries the keyboard too.
+        await update.message.reply_text(
+            text, parse_mode="HTML", reply_markup=reply_menu()
+        )
 
     async def myid_handler(update, context):
         chat_id = update.effective_chat.id
@@ -139,46 +167,15 @@ def main():
                     except Exception:
                         pass
 
-        # Send fresh start screen
+        # The fresh start screen carries the keyboard, so the copy deleted
+        # along with everything else comes straight back.
         await start_handler(update, context)
-
-    @restricted
-    async def vacations_handler(update, context):
-        """List the vacations still ahead, and say whether today is one."""
-        today = date.today()
-        lines = ["🌴 <b>חופשות וחגים</b>\n"]
-
-        reason = vacations.off_reason(today)
-        if reason:
-            lines.append(f"היום — <b>{reason}</b>, אין לימודים.")
-            back = vacations.next_school_day(today)
-            if back:
-                lines.append(f"חוזרים ללימודים ב-{back.strftime('%d/%m/%Y')}.")
-            lines.append("")
-
-        ahead = vacations.upcoming(today)
-        if ahead:
-            lines.append("<b>הבאות בתור:</b>")
-            lines += [f"• {vacations.describe(*r)}" for r in ahead]
-        else:
-            lines.append(
-                "לא הוגדרו חופשות. הוסף אותן ב-<code>vacations.py</code> "
-                "מתוך לוח החופשות שבית הספר פרסם."
-            )
-
-        await update.message.reply_text("\n".join(lines), parse_mode="HTML")
-
-    @restricted
-    async def summary_handler(update, context):
-        msg = await update.message.reply_text("⏳ מכין סיכום יום...")
-        text = await _build_daily_summary()
-        await msg.edit_text(text, parse_mode="HTML")
 
     @restricted
     async def testschedule_handler(update, context):
         msg = await update.message.reply_text("⏳ טוען...")
         text = await _build_evening_start_screen()
-        await msg.edit_text(text, parse_mode="HTML", reply_markup=MAIN_MENU)
+        await msg.edit_text(text, parse_mode="HTML")
 
     # Single choke point: every update passes auth + rate limiting here first,
     # so a handler added later is protected without needing a decorator.
@@ -188,22 +185,35 @@ def main():
     app.add_handler(CommandHandler("1", start_handler))
     app.add_handler(CommandHandler("0", stop_handler))
     app.add_handler(CommandHandler("myid", myid_handler))
-    app.add_handler(CommandHandler("debug", debug_handler))
     app.add_handler(CommandHandler("clear", clear_handler))
     app.add_handler(CommandHandler("summary", summary_handler))
     app.add_handler(CommandHandler("testschedule", testschedule_handler))
     app.add_handler(CommandHandler("vacations", vacations_handler))
+    app.add_handler(CommandHandler("menu", menu_command))
 
+    # Presses on the fixed keyboard arrive as plain text, matched here by
+    # exact label. Anything else the user types is left alone.
+    app.add_handler(MessageHandler(filters.Text(NAV_LABELS), nav_handler))
     app.add_handler(CallbackQueryHandler(schedule_handler, pattern=r"^schedule:"))
     app.add_handler(CallbackQueryHandler(homework_handler, pattern=r"^homework:"))
+    app.add_handler(CallbackQueryHandler(homework_file_handler, pattern=r"^hwfile:"))
+    app.add_handler(CallbackQueryHandler(summary_handler, pattern=r"^summary:"))
     app.add_handler(CallbackQueryHandler(notifications_handler, pattern="^notifications$"))
     app.add_handler(CallbackQueryHandler(messages_handler, pattern=r"^messages"))
+    app.add_handler(CallbackQueryHandler(messages_handler, pattern=r"^message:"))
+    app.add_handler(CallbackQueryHandler(signature_callback_handler, pattern=r"^sign:"))
     app.add_handler(CallbackQueryHandler(discipline_handler, pattern="^discipline$"))
     app.add_handler(CallbackQueryHandler(grades_handler, pattern="^grades$"))
+    app.add_handler(CallbackQueryHandler(vacations_handler, pattern="^vacations$"))
+    app.add_handler(CallbackQueryHandler(tomorrow_handler, pattern="^tomorrow$"))
     app.add_handler(CallbackQueryHandler(all_info_handler, pattern="^all$"))
     app.add_handler(CallbackQueryHandler(start_handler, pattern="^back$"))
 
     app.add_error_handler(error_handler)
+
+    # The stored flag decides whether the keyboard is pinned. Rebuilding here
+    # is what makes the choice survive a restart.
+    rebuild_reply_menu()
 
     # Poll for new homework / discipline every 10 minutes
     app.job_queue.run_repeating(check_notifications, interval=600, first=60)

@@ -5,6 +5,7 @@ import time
 from datetime import date
 from pathlib import Path
 from typing import Any, Dict, Optional
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 from webtop import WebtopClient, WebtopLoginError
@@ -23,22 +24,22 @@ _DEVICE_ID_FILE = Path(__file__).with_name(".device_id")
 
 
 def _device_id() -> str:
-    """A stable per-installation device id.
-
-    SmartSchool wants a UniqueId with the login. Generating one locally on
-    first run — instead of shipping a fixed value — keeps every install
-    distinct and avoids baking one machine's fingerprint into the repo.
-    """
+    """Return a stable random identifier created locally for this install."""
     try:
-        return _DEVICE_ID_FILE.read_text().strip()
+        value = _DEVICE_ID_FILE.read_text(encoding="ascii").strip()
+        if len(value) == 40 and all(char in "0123456789abcdef" for char in value):
+            return value
     except OSError:
         pass
-    device_id = secrets.token_hex(20)
+
+    value = secrets.token_hex(20)
     try:
-        _DEVICE_ID_FILE.write_text(device_id)
+        _DEVICE_ID_FILE.write_text(value, encoding="ascii")
     except OSError:
-        logging.getLogger(__name__).warning("Could not persist device id; using a temporary one")
-    return device_id
+        logging.getLogger(__name__).warning(
+            "Could not persist the local device id; using a temporary value"
+        )
+    return value
 
 
 UNIQUE_ID = _device_id()
@@ -48,7 +49,7 @@ class PatchedWebtopClient(WebtopClient):
     """Adds UniqueId / captcha / deviceDataJson fields missing from base library."""
 
     async def login(self) -> WebtopSession:
-        logger.info("Patched login: %s", self._username)
+        logger.info("Starting Webtop login")
         resp = await self._http.post(
             "/server/api/user/LoginByUserNameAndPassword",
             json={
@@ -63,8 +64,8 @@ class PatchedWebtopClient(WebtopClient):
             },
         )
         if resp.status_code != 200:
-            logger.error("Login failed with status %s: %s", resp.status_code, resp.text)
-            raise WebtopLoginError(f"Login failed ({resp.status_code}): {resp.text}")
+            logger.error("Webtop login failed with status %s", resp.status_code)
+            raise WebtopLoginError(f"Login failed ({resp.status_code})")
 
         body = resp.json()
         data = body.get("data", {})
@@ -84,7 +85,7 @@ class PatchedWebtopClient(WebtopClient):
             raw_login_data=data,
         )
         self._session = session
-        logger.info("Login OK: %s %s", session.first_name, session.last_name)
+        logger.info("Webtop login succeeded")
         return session
 
 logger = logging.getLogger(__name__)
@@ -93,17 +94,17 @@ logger = logging.getLogger(__name__)
 def _current_study_year() -> int:
     """Israeli academic year ends in the returned year (e.g. 2025-2026 → 2026)."""
     today = date.today()
-    return today.year if today.month >= 9 else today.year
+    return today.year + 1 if today.month >= 9 else today.year
 
 
 SESSION_TTL = 3 * 3600  # re-login every 3 hours
+MAX_MESSAGE_FILE_BYTES = 20 * 1024 * 1024
 
 
 class WebtopService:
     def __init__(self):
         self._client: Optional[WebtopClient] = None
         self._student_data: Dict[str, Any] = {}
-        self._period_data: Dict[str, Any] = {}
         self._lock = asyncio.Lock()
         self._login_time: float = 0.0
 
@@ -130,7 +131,6 @@ class WebtopService:
         await self._client.login()
         self._login_time = time.monotonic()
         await self._load_student_data()
-        await self._load_period_data()
 
     async def _ensure_client(self) -> WebtopClient:
         age = time.monotonic() - self._login_time
@@ -147,7 +147,7 @@ class WebtopService:
         except Exception as exc:
             err = str(exc).lower()
             if any(x in err for x in ("401", "403", "unauthorized", "login", "token", "expired", "session")):
-                logger.warning("Auth error, resetting session and retrying: %s", exc)
+                logger.warning("Authentication expired; resetting the session and retrying")
                 self._client = None
                 self._login_time = 0.0
                 await self._ensure_client()
@@ -157,87 +157,22 @@ class WebtopService:
     async def _load_student_data(self):
         try:
             dashboard = await self._client.get_students()
-            logger.debug("Raw dashboard: %s", dashboard)
             if isinstance(dashboard, dict) and "data" in dashboard:
                 data = dashboard["data"]
                 if isinstance(data, dict) and "childrens" in data:
                     children = data["childrens"]
                     if children and isinstance(children, list):
                         self._student_data = children[0]
-                        logger.info(
-                            "Student loaded: %s %s | keys: %s",
-                            self._student_data.get("firstName"),
-                            self._student_data.get("lastName"),
-                            list(self._student_data.keys()),
-                        )
-        except Exception as exc:
-            logger.error("Failed to load student data: %s", exc)
-
-    async def _load_period_data(self):
-        # Try GetStudyYears first
-        try:
-            resp = await self._client.request(
-                "POST",
-                "/server/api/PupilCard/GetStudyYears",
-                json={
-                    "studentID": self._student_data.get("id", ""),
-                    "classCode": self._student_data.get("classCode", ""),
-                },
-            )
-            if resp.status_code == 200:
-                body = resp.json()
-                years = body.get("data") or []
-                study_year = _current_study_year()
-                for y in years:
-                    if y.get("studyYear") == study_year or y.get("studyYearName"):
-                        periods = y.get("periods") or y.get("semesters") or []
-                        if periods:
-                            p = periods[-1]
-                            self._period_data = {
-                                "moduleID": y.get("moduleID") or y.get("id") or 0,
-                                "periodID": p.get("periodID") or p.get("id") or 0,
-                                "periodName": p.get("periodName") or p.get("name") or "",
-                                "studyYearName": y.get("studyYearName") or "",
-                            }
-                            logger.info("Period loaded via GetStudyYears: %s", self._period_data)
-                            return
+                        logger.info("Student profile loaded")
         except Exception:
-            pass  # fallback below
+            logger.exception("Failed to load the student profile")
 
-        # Fallback: extract period_id from grades
-        try:
-            resp = await self._client.request(
-                "POST",
-                "/server/api/PupilCard/GetPupilGrades",
-                json={
-                    "weekIndex": 0,
-                    "viewType": 0,
-                    "studyYear": _current_study_year(),
-                    "studyYearName": "",
-                    "studentID": self._student_data.get("id", ""),
-                    "studentName": "",
-                    "classCode": self._student_data.get("classCode", ""),
-                    "moduleID": 6,
-                    "periodID": 0,
-                    "periodName": "",
-                },
-            )
-            if resp.status_code == 200:
-                body = resp.json()
-                grades = body.get("data") or []
-                for g in grades:
-                    pid = g.get("period_id")
-                    if pid:
-                        self._period_data = {
-                            "moduleID": 10,
-                            "periodID": pid,
-                            "periodName": "",
-                            "studyYearName": "",
-                        }
-                        logger.info("Period loaded via grades fallback: %s", self._period_data)
-                        return
-        except Exception as exc:
-            logger.warning("Failed to load period data: %s", exc)
+    # periodID is inert on the observed API paths, and the endpoints answer
+    # identically for periodID 0 and for the previous year's id —
+    # the server resolves the year from studyYear alone. The old code chased
+    # the id through a grades fallback that could only ever set a value that
+    # changed nothing, so the whole probe is gone. Verified 2026-09-01 against
+    # grades, discipline and homework.
 
     # ── helpers ──────────────────────────────────────────────────────────────
 
@@ -285,13 +220,13 @@ class WebtopService:
                     "weekIndex": week_index,
                     "viewType": 0,
                     "studyYear": study_year,
-                    "studyYearName": self._period_data.get("studyYearName", ""),
+                    "studyYearName": "",
                     "studentID": self.encrypted_student_id,
                     "studentName": self.student_name,
                     "classCode": self.class_code,
-                    "moduleID": self._period_data.get("moduleID", 10),
-                    "periodID": self._period_data.get("periodID", 0),
-                    "periodName": self._period_data.get("periodName", ""),
+                    "moduleID": 10,
+                    "periodID": 0,
+                    "periodName": "",
                 },
             ))
             if resp.status_code != 200:
@@ -308,13 +243,13 @@ class WebtopService:
                     "weekIndex": week_index,
                     "viewType": 0,
                     "studyYear": _current_study_year(),
-                    "studyYearName": self._period_data.get("studyYearName", ""),
+                    "studyYearName": "",
                     "studentID": self.encrypted_student_id,
                     "studentName": self.student_name,
                     "classCode": self.class_code,
                     "moduleID": 11,
-                    "periodID": self._period_data.get("periodID", 0),
-                    "periodName": self._period_data.get("periodName", ""),
+                    "periodID": 0,
+                    "periodName": "",
                 },
             ))
             if resp.status_code != 200:
@@ -331,6 +266,138 @@ class WebtopService:
             client = await self._ensure_client()
             return await self._call(client.get_messages_inbox(page_id=page_id))
 
+    async def get_message_details(self, message_id: str) -> Any:
+        """Fetch the full inbox message; the inbox list contains metadata only."""
+        try:
+            return await self._get_message_details_once(message_id)
+        except Exception:
+            logger.warning("Message detail request failed; refreshing the session")
+            await self.reset()
+            return await self._get_message_details_once(message_id)
+
+    async def _get_message_details_once(self, message_id: str) -> Any:
+        async with self._lock:
+            client = await self._ensure_client()
+            resp = await client.request(
+                "POST",
+                "/server/api/messageBox/GetMessagesInboxData",
+                # Match the inbox view in Webtop. Omitting IsInbox returns
+                # attachment tokens for the wrong storage context.
+                json={
+                    "MessageId": message_id,
+                    "FilterId": 0,
+                    "IsInbox": True,
+                    "hasRead": None,
+                },
+            )
+            if resp.status_code != 200:
+                raise Exception(f"GetMessagesInboxData failed ({resp.status_code})")
+            payload = resp.json()
+            if payload.get("status") is False or not isinstance(
+                (payload.get("data") or {}).get("messageData"), dict
+            ):
+                raise RuntimeError("Webtop did not return the inbox message details")
+            return payload
+
+    async def download_message_file(self, file_info: dict) -> tuple[bytes, str]:
+        """Download and validate an attachment, refreshing auth once if needed."""
+        try:
+            return await self._download_message_file_once(file_info)
+        except (FileNotFoundError, ValueError):
+            raise
+        except Exception as exc:
+            logger.warning(
+                "Attachment request failed; refreshing the session: %s", exc
+            )
+            await self.reset()
+            return await self._download_message_file_once(file_info)
+
+    async def _download_message_file_once(
+        self, file_info: dict
+    ) -> tuple[bytes, str]:
+        file_url = str(file_info.get("fileUrl") or "")
+        if not file_url:
+            raise ValueError("Attachment URL is missing")
+
+        raw_name = str(file_info.get("fileName") or "attachment.bin")
+        filename = raw_name.replace("\\", "/").rsplit("/", 1)[-1].strip()
+        filename = "".join(char for char in filename if ord(char) >= 32)[:180]
+        if not filename:
+            filename = "attachment.bin"
+
+        async with self._lock:
+            client = await self._ensure_client()
+            base_url = str(client._http.base_url)
+            absolute_url = urljoin(base_url, file_url)
+            base_host = (urlsplit(base_url).hostname or "").lower()
+            parsed = urlsplit(absolute_url)
+            if parsed.scheme != "https" or (parsed.hostname or "").lower() != base_host:
+                raise ValueError("Attachment URL is outside the Webtop server")
+
+            async with client._http.stream("GET", absolute_url) as response:
+                if response.status_code != 200:
+                    raise Exception(
+                        f"Attachment download failed ({response.status_code})"
+                    )
+                content_length = response.headers.get("content-length")
+                if content_length and int(content_length) > MAX_MESSAGE_FILE_BYTES:
+                    raise ValueError("Attachment is larger than 20 MB")
+                content = bytearray()
+                async for chunk in response.aiter_bytes():
+                    content.extend(chunk)
+                    if len(content) > MAX_MESSAGE_FILE_BYTES:
+                        raise ValueError("Attachment is larger than 20 MB")
+                content_type = response.headers.get("content-type", "").lower()
+                leading = bytes(content[:256]).lstrip().lower()
+                if not content:
+                    raise RuntimeError("Webtop returned an empty attachment")
+                if "text/html" in content_type or leading.startswith(
+                    (b"<!doctype html", b"<html")
+                ):
+                    raise RuntimeError(
+                        "Webtop returned an HTML page instead of the attachment"
+                    )
+                # These are error responses, not documents. Do not substitute
+                # unrelated local files based on their name or byte size.
+                if bytes(content).strip() in (b"1", b"FileNotFound"):
+                    raise FileNotFoundError("Webtop attachment download returned no file")
+        return bytes(content), filename
+
+    async def save_message_signature(
+        self,
+        message_id: str,
+        student_id: str,
+        signature: str,
+        option_id: Any = None,
+        notes: str = "",
+    ) -> Any:
+        """Submit a parent signature for an eligible inbox message."""
+        async with self._lock:
+            client = await self._ensure_client()
+            session = getattr(client, "_session", None)
+            signer_id = getattr(session, "user_id", None)
+            if signer_id is None:
+                raise Exception("Webtop signer ID is unavailable")
+
+            payload = {
+                "messageId": message_id,
+                "notes": notes,
+                "signerId": signer_id,
+                "studentID": student_id,
+                "signature": signature,
+            }
+            if option_id is not None:
+                payload["optionID"] = str(option_id)
+
+            resp = await client.request(
+                "POST",
+                "/server/api/messageBox/SaveMessageSignature",
+                json=payload,
+            )
+            if resp.status_code != 200:
+                raise Exception(f"SaveMessageSignature failed ({resp.status_code})")
+            return resp.json()
+
     async def get_discipline_events(self) -> Any:
         async with self._lock:
             client = await self._ensure_client()
@@ -341,13 +408,13 @@ class WebtopService:
                     "weekIndex": 0,
                     "viewType": 0,
                     "studyYear": _current_study_year(),
-                    "studyYearName": self._period_data.get("studyYearName", ""),
+                    "studyYearName": "",
                     "studentID": self.encrypted_student_id,
                     "studentName": self.student_name,
                     "classCode": self.class_code,
                     "moduleID": 4,
-                    "periodID": self._period_data.get("periodID", 0),
-                    "periodName": self._period_data.get("periodName", ""),
+                    "periodID": 0,
+                    "periodName": "",
                 },
             )
             if resp.status_code != 200:
@@ -364,13 +431,13 @@ class WebtopService:
                     "weekIndex": 0,
                     "viewType": 0,
                     "studyYear": _current_study_year(),
-                    "studyYearName": self._period_data.get("studyYearName", ""),
+                    "studyYearName": "",
                     "studentID": self.encrypted_student_id,
                     "studentName": self.student_name,
                     "classCode": self.class_code,
                     "moduleID": 6,
-                    "periodID": self._period_data.get("periodID", 0),
-                    "periodName": self._period_data.get("periodName", ""),
+                    "periodID": 0,
+                    "periodName": "",
                 },
             )
             if resp.status_code != 200:

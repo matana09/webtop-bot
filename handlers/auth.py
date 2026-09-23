@@ -28,6 +28,7 @@ from telegram import Update
 from telegram.ext import ApplicationHandlerStop, ContextTypes
 
 from config import ALLOWED_CHAT_IDS
+from handlers.menu import NAV_LABELS
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +92,10 @@ def describe_update(update) -> str:
     text = (msg.text or "").strip() if msg else ""
     if text.startswith("/"):
         return f"command {text.split()[0].split('@')[0]}"
+    if text in NAV_LABELS:
+        # A fixed-keyboard label is one of a closed set of bot-authored
+        # strings, so naming it logs no user text.
+        return f"menu {text!r}"
     return "message"
 
 
@@ -124,13 +129,7 @@ def _should_notice_denial(chat_id) -> bool:
 async def _deny(update: Update, chat_id) -> None:
     if not _should_notice_denial(chat_id):
         return
-    user = update.effective_user
-    logger.warning(
-        "Unauthorized access blocked: chat_id=%s user_id=%s username=%s",
-        chat_id,
-        getattr(user, "id", None),
-        getattr(user, "username", None),
-    )
+    logger.warning("Unauthorized access blocked")
     await _respond(update, _DENY_TEXT, _DENY_ALERT)
 
 
@@ -142,7 +141,7 @@ async def auth_gate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     chat_id = chat.id if chat else None
 
     if _is_open_command(update):
-        logger.info("Handling %s from chat_id=%s", describe_update(update), chat_id)
+        logger.info("Handling %s", describe_update(update))
         return
 
     if not is_authorized(chat_id):
@@ -150,13 +149,13 @@ async def auth_gate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         raise ApplicationHandlerStop
 
     if _rate_limited(chat_id):
-        logger.warning("Rate limit hit for chat_id=%s", chat_id)
+        logger.warning("Telegram update rate limit reached")
         await _respond(update, _BUSY_TEXT, _BUSY_ALERT)
         raise ApplicationHandlerStop
 
     # The gate is the one place every accepted update passes through, so the
     # trace lives here rather than in eleven separate handlers.
-    logger.info("Handling %s from chat_id=%s", describe_update(update), chat_id)
+    logger.info("Handling %s", describe_update(update))
 
 
 # ── the decorator (second line of defense) ─────────────────────────────────────

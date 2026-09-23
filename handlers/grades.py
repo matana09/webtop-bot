@@ -1,3 +1,4 @@
+import html
 from telegram import Update
 from telegram.ext import ContextTypes
 from handlers.auth import restricted
@@ -16,7 +17,7 @@ async def grades_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         data = await webtop.get_grades()
         text = format_grades(data)
     except Exception as exc:
-        text = f"שגיאה בטעינת ציונים:\n<code>{exc}</code>"
+        text = f"שגיאה בטעינת ציונים:\n<code>{html.escape(str(exc))}</code>"
 
     if len(text) > 4000:
         text = text[:4000] + "\n<i>...קוצר</i>"

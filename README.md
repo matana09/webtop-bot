@@ -16,11 +16,13 @@ file that is never committed.
 ## Features
 
 - 🗓️ **Schedule** — daily and weekly views, rendered as an image
-- 📚 **Homework** — browse day by day, moves between weeks automatically
-- 📊 **Grades**, 📋 **discipline events**, 📬 **school messages**
-- 🌴 **Vacations & holidays** — your school's calendar, entered once in
-  `vacations.py`: days off are named on the daily screens, struck through on
-  the weekly image, and the 17:00/19:00 messages go quiet for the break
+- 📚 **Homework** — browse day by day, with image cards and original file downloads
+- 📊 **Grades**, 📋 **discipline events**, 📬 **school messages and attachments**
+- ✍️ **Parent signatures** — draw a signature in a Telegram Mini App, preview it,
+  then confirm before it is sent to Webtop
+- 🌴 **Vacations & holidays** — an optional private calendar in
+  `vacation_calendar.py`
+- 🎒 **Packing list** — optional per-subject supplies in `supplies.py`
 - 🔔 **Notifications** — polls every 10 minutes for anything new
 - 🕔 **Daily summary** at 17:00, **tomorrow's schedule** at 19:00
 
@@ -29,6 +31,8 @@ file that is never committed.
 - Python 3.11 or newer
 - A Telegram bot token
 - A Webtop / SmartSchool parent or student account
+- Optional for the signature canvas: the official `cloudflared` executable at
+  `tools/cloudflared.exe` on Windows
 
 ## Setup
 
@@ -69,6 +73,9 @@ around the `=`.
 | `ALLOWED_CHAT_IDS=` | Leave empty for now | Filled in at step 5 |
 | `WEBTOP_DATA=` | Leave empty | Only needed if login fails — see below |
 | `WEBTOP_BASE_URL=` | Leave empty | Only for schools on a non-default server |
+| `SIGNATURE_PUBLIC_URL=` | Leave empty | Uses a Cloudflare Quick Tunnel when `tools/cloudflared.exe` is installed; otherwise set your own HTTPS tunnel URL |
+| `SIGNATURE_HOST=` | `127.0.0.1` | Keep this on loopback so the canvas server is not exposed directly |
+| `SIGNATURE_PORT=` | `8765` | Local port for the signature canvas |
 
 So a finished file looks something like this:
 
@@ -79,6 +86,9 @@ WEBTOP_PASSWORD=your_webtop_password
 WEBTOP_DATA=
 WEBTOP_BASE_URL=
 ALLOWED_CHAT_IDS=
+SIGNATURE_PUBLIC_URL=
+SIGNATURE_HOST=127.0.0.1
+SIGNATURE_PORT=8765
 ```
 
 Save and close the file.
@@ -136,15 +146,29 @@ On Windows you can install it as a background task that starts at login:
 | `/clear` | Delete the bot's messages from the chat |
 | `/0` | Reconnect to Webtop |
 
+## Private local configuration
+
+The public versions of `schedule_overrides.py`, `supplies.py`, and
+`vacation_calendar.py` contain empty examples. If you customize them, treat the
+changes as private: they can identify a child, class, teachers, school, city, or
+after-school program. Review `git diff` before every commit and never publish
+those local values.
+
 ## Security
 
 - **The bot never asks for your password in Telegram.** It is read once from
   `.env` on your own machine. If anything claiming to be this bot asks you to
   type a password into a chat, it is not this bot.
-- `.env`, `.device_id`, `logs/` and `notification_state.json` are gitignored. **Never commit them** — they contain your credentials and the student's real data.
+- `.env`, `.device_id`, `logs/`, runtime state, tunnel files, keys, and common
+  credential files are gitignored. **Never force-add them.**
 - Access is **fail-closed**: an empty `ALLOWED_CHAT_IDS` denies everyone rather than allowing everyone.
 - Every update passes a single authorization gate before any handler runs, with per-chat rate limiting.
 - A random device id is generated on first run and stored in `.device_id`. It is local to your install.
+- The raw-data debug command is not included, and logs avoid student names,
+  usernames, chat IDs, and complete API payloads.
+- The signature server binds only to loopback. Submissions require a short-lived,
+  single-use launch token plus authenticated Telegram Mini App data, and the
+  endpoint limits body size and request rate.
 
 If you fork or share your copy, double-check with `git status` that none of those
 files are staged.

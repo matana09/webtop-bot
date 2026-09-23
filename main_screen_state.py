@@ -1,7 +1,4 @@
-"""Stores the last known main-screen message ID per chat (in-memory)."""
-
-# chat_id (int) → message_id (int)
-main_screen: dict[int, int] = {}
+"""Tracks the notification messages sent to each chat (in-memory)."""
 
 # chat_id (int) → list of notification message_ids to delete at midnight
 notification_msgs: dict[int, list[int]] = {}

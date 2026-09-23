@@ -1,10 +1,25 @@
-# Secrets — never commit
+# Secrets and per-install identity — never commit
 .env
+.env.*
+!.env.example
 .device_id
+*.pem
+*.key
+*.p12
+*.pfx
+credentials*.json
+secrets*.json
 
 # Local runtime state (contains real school data)
 notification_state.json
+menu_state.json
 logs/
+school_vacations_*.ics
+
+# Local Cloudflare tunnel runtime
+tools/cloudflared.exe
+cloudflared/
+cloudflared.pid
 
 # Debug scratch scripts
 debug_*.py
@@ -14,5 +29,7 @@ test_login.py
 .claude/
 HANDOFF.md
 __pycache__/
+.pytest_cache/
+.coverage
 *.pyc
 *.pyo

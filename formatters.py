@@ -1,8 +1,9 @@
 """Convert raw Webtop API responses to Telegram HTML messages."""
 import html
-import json
 import logging
+import re
 from datetime import date, timedelta
+from html.parser import HTMLParser
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -17,11 +18,73 @@ def e(text: Any) -> str:
     return html.escape(str(text) if text is not None else "")
 
 
-def _raw_dump(data: Any) -> str:
+class _MessageTextParser(HTMLParser):
+    """Turn Webtop's rich HTML message body into readable plain text."""
+
+    _BREAK_TAGS = {"br", "div", "p", "li", "tr", "h1", "h2", "h3", "h4"}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() in self._BREAK_TAGS:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() in self._BREAK_TAGS:
+            self.parts.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        self.parts.append(data)
+
+
+def message_body(msg: dict, limit: int | None = None) -> str:
+    """Extract and sanitize a full Webtop message body for Telegram HTML."""
+    raw = msg.get("messageContent") or msg.get("content") or msg.get("message") or msg.get("text") or ""
+    if not raw:
+        return ""
+    parser = _MessageTextParser()
     try:
-        return html.escape(json.dumps(data, ensure_ascii=False, indent=2)[:600])
+        parser.feed(str(raw))
+        text = "".join(parser.parts)
     except Exception:
-        return html.escape(str(data)[:600])
+        text = re.sub(r"<[^>]+>", " ", str(raw))
+    text = text.replace("\xa0", " ")
+    text = re.sub(r"[ \t]+", " ", text)
+    text = re.sub(r"\n\s*\n(?:\s*\n)+", "\n\n", text).strip()
+    if limit is not None and len(text) > limit:
+        text = text[:limit].rstrip() + "…"
+    return e(text)
+
+
+def split_telegram_html(text: str, limit: int = 3900) -> list[str]:
+    """Split formatted output at paragraph/word boundaries for Telegram."""
+    if len(text) <= limit:
+        return [text]
+
+    chunks: list[str] = []
+    current = ""
+    for paragraph in text.split("\n\n"):
+        candidate = f"{current}\n\n{paragraph}" if current else paragraph
+        if len(candidate) <= limit:
+            current = candidate
+            continue
+        if current:
+            chunks.append(current)
+            current = ""
+        while len(paragraph) > limit:
+            cut = paragraph.rfind("\n", 0, limit)
+            if cut < limit // 2:
+                cut = paragraph.rfind(" ", 0, limit)
+            if cut < limit // 2:
+                cut = limit
+            chunks.append(paragraph[:cut].rstrip())
+            paragraph = paragraph[cut:].lstrip()
+        current = paragraph
+    if current:
+        chunks.append(current)
+    return chunks
 
 
 # ── Schedule ──────────────────────────────────────────────────────────────────
@@ -149,6 +212,36 @@ def format_schedule_classic(data: Any, week_index: int = 0) -> str:
 
 # ── Homework + Lessons ────────────────────────────────────────────────────────
 
+def message_files(message: dict) -> list[dict]:
+    """Return unique downloadable files from a full inbox message."""
+    result = []
+    seen = set()
+    for collection in ("filesList", "files", "attachments"):
+        for item in message.get(collection) or []:
+            if not isinstance(item, dict) or not item.get("fileUrl"):
+                continue
+            key = (str(item["fileUrl"]), str(item.get("fileName") or ""))
+            if key not in seen:
+                seen.add(key)
+                result.append(item)
+    return result
+
+
+def homework_files(lesson: dict) -> list[dict]:
+    """Return unique homework attachments that the bot can fetch itself."""
+    result = []
+    seen = set()
+    for file_info in lesson.get("files") or []:
+        if not isinstance(file_info, dict) or not file_info.get("fileUrl"):
+            continue
+        key = (str(file_info.get("fileUrl")), str(file_info.get("fileName") or ""))
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(file_info)
+    return result
+
+
 def format_homework(data: Any) -> str:
     if not isinstance(data, dict) or not data.get("status"):
         err = e(data.get("errorDescription", "שגיאה") if isinstance(data, dict) else data)
@@ -233,8 +326,9 @@ def format_homework_day(data: Any, day_index: int) -> str:
             subject = e(lesson.get("subject_name") or "")
             topic = e(lesson.get("descClass") or "")
             hw = e(lesson.get("homeWork") or "")
+            has_files = bool(homework_files(lesson))
 
-            if not topic and not hw:
+            if not topic and not hw and not has_files:
                 continue
 
             entry_num += 1
@@ -267,8 +361,8 @@ def format_notifications(data: Any) -> str:
         items = data
 
     if not items:
-        logger.warning("notifications empty. raw=%s", _raw_dump(data))
-        return f"🔔 <b>התראות</b>\n\nאין התראות חדשות\n\n<pre>{_raw_dump(data)}</pre>"
+        logger.info("No notifications returned")
+        return "🔔 <b>התראות</b>\n\nאין התראות חדשות"
 
     lines = [f"🔔 <b>התראות</b> ({len(items)})\n"]
     for item in items[:15]:
@@ -318,6 +412,47 @@ def _parse_msg_date(msg: dict) -> date | None:
     return None
 
 
+def message_date_label(msg: dict) -> str:
+    """Return a compact, consistent date for an inbox message."""
+    parsed = _parse_msg_date(msg)
+    return f"{parsed.day}/{parsed.month}/{parsed:%y}" if parsed else ""
+
+
+def messages_for_month(data: Any, month_offset: int = 0) -> list[dict]:
+    """Return inbox rows belonging to the requested month."""
+    year, month = _target_month(month_offset)
+    if isinstance(data, dict) and isinstance(data.get("data"), list):
+        all_messages = data["data"]
+    elif isinstance(data, list):
+        all_messages = data
+    else:
+        return []
+    result = []
+    for msg in all_messages:
+        if not isinstance(msg, dict):
+            continue
+        parsed = _parse_msg_date(msg)
+        if parsed is None or (parsed.year == year and parsed.month == month):
+            result.append(msg)
+    return result
+
+
+def format_message_detail(msg: dict) -> str:
+    """Format one complete inbox message."""
+    f_name = msg.get("privateName") or msg.get("student_F_name") or ""
+    l_name = msg.get("lastName") or msg.get("student_L_name") or ""
+    sender = e(f"{f_name} {l_name}".strip() or msg.get("senderName") or msg.get("sender") or "לא ידוע")
+    subject = e(msg.get("subject") or msg.get("title") or "ללא נושא")
+    date_str = e(msg.get("sendingDate") or msg.get("msgTime") or msg.get("date") or "")
+    lines = [f"📬 <b>{subject}</b>", f"מאת: {sender}"]
+    if date_str:
+        lines.append(f"<i>{date_str[:16]}</i>")
+    body = message_body(msg)
+    if body:
+        lines.append(f"\n{body}")
+    return "\n".join(lines)
+
+
 def format_messages(data: Any, month_offset: int = 0) -> str:
     year, month = _target_month(month_offset)
     month_label = f"{_MONTH_NAMES_HE[month]} {year}"
@@ -331,19 +466,10 @@ def format_messages(data: Any, month_offset: int = 0) -> str:
         all_messages = data
 
     if not all_messages:
-        logger.warning("messages empty. raw=%s", _raw_dump(data))
-        return f"📬 <b>הודעות</b>\n\nאין הודעות\n\n<pre>{_raw_dump(data)}</pre>"
+        logger.info("No messages returned")
+        return "📬 <b>הודעות</b>\n\nאין הודעות"
 
-    # Filter to target month
-    messages = []
-    for msg in all_messages:
-        if not isinstance(msg, dict):
-            continue
-        d = _parse_msg_date(msg)
-        if d and d.year == year and d.month == month:
-            messages.append(msg)
-        elif d is None:
-            messages.append(msg)  # can't parse date — include anyway
+    messages = messages_for_month(all_messages, month_offset)
 
     header = f"📬 <b>הודעות — {e(month_label)}</b>"
     if not messages:
@@ -363,6 +489,9 @@ def format_messages(data: Any, month_offset: int = 0) -> str:
         lines.append(f"   מאת: {sender}")
         if date_str:
             lines.append(f"   <i>{date_str[:16]}</i>")
+        body = message_body(msg)
+        if body:
+            lines.append(f"\n{body}")
         lines.append("")
 
     return "\n".join(lines)

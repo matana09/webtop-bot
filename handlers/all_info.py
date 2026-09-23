@@ -1,3 +1,4 @@
+import html
 import asyncio
 from telegram import Update
 from telegram.ext import ContextTypes
@@ -40,6 +41,6 @@ async def all_info_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             text = text[:4000] + "\n\n<i>...המשך קוצר</i>"
 
     except Exception as exc:
-        text = f"שגיאה כללית:\n<code>{exc}</code>"
+        text = f"שגיאה כללית:\n<code>{html.escape(str(exc))}</code>"
 
     await query.edit_message_text(text, parse_mode="HTML", reply_markup=BACK_MENU)
