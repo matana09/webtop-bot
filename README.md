@@ -13,6 +13,17 @@ events and school messages — plus a daily summary and a weekly schedule image.
 Everything runs on your own machine. Your credentials stay in a local `.env`
 file that is never committed.
 
+## Preview
+
+These project previews use synthetic example content. They contain no real
+student, parent, school, account, location, or signature data.
+
+| Main menu and schedule | Homework cards |
+|---|---|
+| ![Synthetic preview of the Telegram bot main menu](docs/images/main-menu.svg) | ![Synthetic homework card preview](docs/images/homework.svg) |
+
+![Synthetic preview of the parent signature Mini App with an empty canvas](docs/images/signature.svg)
+
 ## Features
 
 - 🗓️ **Schedule** — daily and weekly views, rendered as an image

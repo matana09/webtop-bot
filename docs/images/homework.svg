@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="720" viewBox="0 0 1200 720" role="img" aria-labelledby="title desc">
+  <title id="title">Webtop homework card demo</title>
+  <desc id="desc">A synthetic homework screen with generic subjects and sample assignments. No real student information is shown.</desc>
+  <defs>
+    <linearGradient id="background" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f1f5ff"/><stop offset="1" stop-color="#d8e7fb"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#203d63" flood-opacity=".16"/>
+    </filter>
+  </defs>
+  <rect width="1200" height="720" fill="url(#background)"/>
+  <rect x="105" y="44" width="990" height="632" rx="28" fill="#ffffff" filter="url(#shadow)"/>
+  <rect x="105" y="44" width="990" height="102" rx="28" fill="#4f6fdc"/>
+  <rect x="105" y="118" width="990" height="28" fill="#4f6fdc"/>
+  <circle cx="168" cy="95" r="30" fill="#ffffff" opacity=".16"/>
+  <text x="168" y="105" text-anchor="middle" font-family="Arial, 'Segoe UI', sans-serif" font-size="32">📚</text>
+  <text x="218" y="88" fill="#ffffff" font-family="Arial, 'Segoe UI', sans-serif" font-size="28" font-weight="700">Homework</text>
+  <text x="218" y="116" fill="#e3e9ff" font-family="Arial, 'Segoe UI', sans-serif" font-size="17">Example card generated with synthetic content</text>
+  <rect x="850" y="70" width="198" height="48" rx="24" fill="#ffffff" opacity=".16"/>
+  <text x="949" y="100" text-anchor="middle" fill="#ffffff" font-family="Arial, 'Segoe UI', sans-serif" font-size="16" font-weight="700">DEMO DATA ONLY</text>
+
+  <text x="1032" y="192" text-anchor="start" direction="rtl" fill="#1b2d4b" font-family="Arial, 'Segoe UI', sans-serif" font-size="27" font-weight="700">שיעורי בית · יום שני</text>
+  <text x="1032" y="221" text-anchor="start" direction="rtl" fill="#72809b" font-family="Arial, 'Segoe UI', sans-serif" font-size="17">תוכן לדוגמה — ללא פרטי תלמידים אמיתיים</text>
+
+  <g>
+    <rect x="165" y="258" width="870" height="112" rx="18" fill="#f7f9ff" stroke="#dfe6fa"/>
+    <rect x="165" y="258" width="10" height="112" rx="5" fill="#4f6fdc"/>
+    <circle cx="222" cy="314" r="28" fill="#e7ecff"/><text x="222" y="324" text-anchor="middle" font-family="Arial, 'Segoe UI', sans-serif" font-size="29">➗</text>
+    <text x="996" y="299" text-anchor="start" direction="rtl" fill="#243755" font-family="Arial, 'Segoe UI', sans-serif" font-size="22" font-weight="700">מתמטיקה</text>
+    <text x="996" y="336" text-anchor="start" direction="rtl" fill="#52637c" font-family="Arial, 'Segoe UI', sans-serif" font-size="19">לפתור את תרגילי החזרה המצורפים</text>
+  </g>
+  <g>
+    <rect x="165" y="390" width="870" height="112" rx="18" fill="#f7fbf8" stroke="#d9eee0"/>
+    <rect x="165" y="390" width="10" height="112" rx="5" fill="#25a55f"/>
+    <circle cx="222" cy="446" r="28" fill="#e1f6e9"/><text x="222" y="456" text-anchor="middle" font-family="Arial, 'Segoe UI', sans-serif" font-size="29">🔬</text>
+    <text x="996" y="431" text-anchor="start" direction="rtl" fill="#243755" font-family="Arial, 'Segoe UI', sans-serif" font-size="22" font-weight="700">מדעים</text>
+    <text x="996" y="468" text-anchor="start" direction="rtl" fill="#52637c" font-family="Arial, 'Segoe UI', sans-serif" font-size="19">לקרוא את פרק המבוא ולכתוב שתי שאלות</text>
+  </g>
+
+  <g font-family="Arial, 'Segoe UI', sans-serif" font-size="18" font-weight="700" text-anchor="middle">
+    <rect x="165" y="540" width="245" height="56" rx="14" fill="#eef1f7"/><text x="287" y="575" fill="#4c5c74">▶ יום קודם</text>
+    <rect x="430" y="540" width="340" height="56" rx="14" fill="#4f6fdc"/><text x="600" y="575" fill="#ffffff">🏠 תפריט ראשי</text>
+    <rect x="790" y="540" width="245" height="56" rx="14" fill="#eef1f7"/><text x="912" y="575" fill="#4c5c74">יום הבא ◀</text>
+  </g>
+  <text x="600" y="635" text-anchor="middle" fill="#8390a5" font-family="Arial, 'Segoe UI', sans-serif" font-size="15">Static project preview · contains no account, school, or student identifiers</text>
+</svg>
