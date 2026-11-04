@@ -1,241 +1,272 @@
-# Webtop Telegram Bot
+# WEBTOP School Bot
 
 [![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
-[![python-telegram-bot](https://img.shields.io/badge/python--telegram--bot-22.7-26A5E4.svg)](https://python-telegram-bot.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey.svg)](#requirements)
-[![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](https://github.com/matana09/webtop-bot/pulls)
+[![Cookie import](https://img.shields.io/badge/cookie_import-Windows-blue.svg)](#browser-cookie-login-windows)
 
-A Telegram bot that pulls a student's data from **SmartSchool / Webtop**
-school system and shows it in Telegram: schedule, homework, grades, discipline
-events and school messages — plus a daily summary and a weekly schedule image.
+A self-hosted bot for **SmartSchool / WEBTOP**, with a Telegram interface and an
+optional WhatsApp adapter. View schedules, homework, grades, school messages,
+and reminders from your own account.
 
-The bot runs on your computer. Credentials and imported browser sessions are
-local configuration, excluded from Git. WEBTOP receives authentication requests;
-Telegram or your optional WhatsApp gateway receives the school content you
-request. The optional signature canvas uses a public HTTPS tunnel.
+The public repository ships with **empty school configuration and synthetic
+previews**. It contains no real student, parent, teacher, school, account,
+telephone number, browser cookie, or private timetable.
 
 ## Preview
 
-These project previews use synthetic example content. They contain no real
-student, parent, school, account, location, or signature data.
+All content below is synthetic. The signature canvas is empty.
 
-| Main menu and schedule | Homework cards |
+| Telegram menu and schedule | Homework cards |
 |---|---|
-| ![Synthetic preview of the Telegram bot main menu](docs/images/main-menu.svg) | ![Synthetic homework card preview](docs/images/homework.svg) |
+| ![Synthetic Telegram menu and schedule](docs/images/main-menu.svg) | ![Synthetic homework card](docs/images/homework.svg) |
 
-![Synthetic preview of the parent signature Mini App with an empty canvas](docs/images/signature.svg)
+![Signature Mini App preview with an empty canvas](docs/images/signature.svg)
 
 ## Features
 
-- 🗓️ **Schedule** — daily and weekly views, rendered as an image
-- 📚 **Homework** — browse day by day, with image cards and original file downloads
-- 📊 **Grades**, 📋 **discipline events**, 📬 **school messages and attachments**
-- ✍️ **Parent signatures** — draw a signature in a Telegram Mini App, preview it,
-  then confirm before it is sent to Webtop
-- 🌴 **Vacations & holidays** — an optional private calendar in
-  `vacation_calendar.py`
-- 🎒 **Packing list** — optional per-subject supplies in `supplies.py`
-- 🔔 **Notifications** — polls every 10 minutes for anything new
-- 🕔 **Daily summary** at 17:00, **tomorrow's schedule** at 19:00
+| Feature | What it does |
+|---|---|
+| Schedule | Daily views and a weekly timetable image |
+| Homework | Browse by date, search recent homework by topic, and download original attachments |
+| School updates | View grades, discipline events, messages, and their attachments |
+| Browser-cookie login | Import an existing WEBTOP session locally on Windows; optionally sync it from Chrome |
+| Telegram signatures | Draw a signature, review its preview, and confirm before submitting it to WEBTOP |
+| Packing lists | Compare today's and tomorrow's supplies using your own local configuration |
+| Calendars | Configure vacations, exams, assignments, and advance reminders |
+| Automatic updates | Notifications, daily summaries, evening schedules, and WhatsApp connection-status alerts |
+| WhatsApp requests | Parse Hebrew requests locally, without a model API |
 
 ## Requirements
 
-- Python 3.11 or newer
-- A Telegram bot token
-- A Webtop / SmartSchool parent or student account
-- Optional for the signature canvas: the official `cloudflared` executable at
-  `tools/cloudflared.exe` on Windows
+- Python 3.11 or newer and access to your own WEBTOP account.
+- A Telegram bot token from [@BotFather](https://t.me/BotFather).
+- **Windows for encrypted cookie import** and the bundled background-task scripts.
+  Password-based Telegram use does not require Windows account encryption.
+- Optional: Chrome for automatic cookie transfer.
+- Optional: a separately installed OpenWA gateway for WhatsApp.
+- Optional: your own HTTPS tunnel, or the official `cloudflared` executable at
+  `tools/cloudflared.exe`, for the Telegram signature canvas.
 
-## Setup
+## Quick start
 
-> מדריך התקנה מפורט בעברית: [INSTALL.he.md](INSTALL.he.md) —
-> וגם כ-PDF להדפסה: [install-guide-he.pdf](install-guide-he.pdf)
+Run these commands from a terminal:
 
-**1. Install dependencies**
-
-```bash
-pip install -r requirements.txt
+```sh
+git clone https://github.com/matana09/webtop-bot.git
+cd webtop-bot
+python -m pip install -r requirements.txt
 ```
 
-**2. Create your settings file**
-
-Create a local `.env` file for your own account. Never send passwords, cookies,
-or pairing codes in Telegram, WhatsApp, issues, or pull requests. Authentication
-is sent to WEBTOP; requested messages and attachments are sent through the
-selected chat service.
-
-Make the file by copying the example:
-
-```
-copy .env.example .env
-```
-
-On macOS or Linux use `cp .env.example .env` instead.
-
-**3. Put your details in that file**
-
-Open `.env` in a text editor (Notepad is fine). You'll see a line for each
-setting. Type your value straight after the `=` sign — no quotes, no spaces
-around the `=`.
-
-| Line in the file | What to type there | Where to get it |
-|---|---|---|
-| `TELEGRAM_TOKEN=` | Your bot's token | Message [@BotFather](https://t.me/BotFather) on Telegram, send `/newbot`, follow the prompts, copy the long code it gives you |
-| `WEBTOP_USERNAME=` | **Your Webtop username** | Exactly what you type on the Webtop/SmartSchool website when you log in |
-| `WEBTOP_PASSWORD=` | **Your Webtop password** | The same password you use on that website |
-| `ALLOWED_CHAT_IDS=` | Leave empty for now | Filled in at step 5 |
-| `WEBTOP_DATA=` | Leave empty | Only needed if login fails — see below |
-| `WEBTOP_BASE_URL=` | Leave empty | Only for schools on a non-default server |
-| `SIGNATURE_PUBLIC_URL=` | Leave empty | Uses a Cloudflare Quick Tunnel when `tools/cloudflared.exe` is installed; otherwise set your own HTTPS tunnel URL |
-| `SIGNATURE_HOST=` | `127.0.0.1` | Keep this on loopback so the canvas server is not exposed directly |
-| `SIGNATURE_PORT=` | `8765` | Local port for the signature canvas |
-
-So a finished file looks something like this:
-
-```
-TELEGRAM_TOKEN=paste_the_token_from_BotFather_here
-WEBTOP_USERNAME=your_webtop_username
-WEBTOP_PASSWORD=your_webtop_password
-WEBTOP_DATA=
-WEBTOP_BASE_URL=
-ALLOWED_CHAT_IDS=
-SIGNATURE_PUBLIC_URL=
-SIGNATURE_HOST=127.0.0.1
-SIGNATURE_PORT=8765
-```
-
-Save and close the file.
-
-> **Windows tip:** Notepad likes to save as `.env.txt`. In the Save dialog set
-> *Save as type* to **All Files**, or the bot won't find your settings.
-
-> **If login fails** with a message about credentials: your school may need an
-> extra key. Open the Webtop site in your browser, press `F12` → **Network**
-> tab → log in normally → click the `LoginByUserNameAndPassword` request →
-> copy the `data` value from the request body into `WEBTOP_DATA=`.
-
-**4. Start the bot for the first time**
-
-```
-python bot.py
-```
-
-Leave this window open. If your username and password are right, it prints
-`Login OK` with the student's name.
-
-**5. Lock the bot to your own chat**
-
-With the bot running, open Telegram, find your bot, and send it `/myid`.
-It replies with your chat ID — a number like `123456789`.
-
-Put that number after `ALLOWED_CHAT_IDS=` in your `.env` file, save it, then
-stop the bot (`Ctrl+C`) and start it again.
-
-> **This step is not optional.** Until you set it, the bot refuses every command
-> except `/myid`. That is deliberate — without it, anyone who found your bot
-> could read the student's data.
-
-**6. Run it for real**
-
-```bash
-python bot.py
-```
-
-On Windows you can install it as a background task that starts at login:
+Copy the example settings on Windows PowerShell:
 
 ```powershell
-.\setup_autostart.ps1
+Copy-Item .env.example .env
 ```
 
-## Commands
+On Linux or macOS, use `cp .env.example .env` instead. Edit `.env` locally:
 
-| Command | What it does |
+| Setting | Value |
 |---|---|
-| `/start` | Main menu with today's schedule |
-| `/summary` | Today's summary right now |
-| `/testschedule` | Tomorrow's schedule right now |
-| `/vacations` | Upcoming vacations, and whether today is one |
-| `/myid` | Show your chat ID (for setup) |
-| `/clear` | Delete the bot's messages from the chat |
-| `/0` | Reconnect to Webtop |
+| `TELEGRAM_TOKEN` | Your bot token |
+| `WEBTOP_USERNAME` | Your own WEBTOP username |
+| `WEBTOP_PASSWORD` | Your own WEBTOP password |
+| `ALLOWED_CHAT_IDS` | Your Telegram chat IDs, separated by commas; discover yours with `/myid` |
+| `WEBTOP_DATA` | Leave blank unless your institution requires a different login value |
+| `WEBTOP_BASE_URL` | Leave blank for the default WEBTOP server |
+| `TELEGRAM_NOTIFICATIONS_ENABLED` | Set `false` to disable automatic Telegram notifications |
 
-## Private local configuration
+The current configuration requires a Telegram token, username, and password
+even when a browser cookie will be used. To import a cookie before the first
+bot startup, follow the next section. Without a saved cookie, the bot attempts
+password login.
 
-The public versions of `schedule_overrides.py`, `supplies.py`, and
-`vacation_calendar.py` contain empty examples. If you customize them, treat the
-changes as private: they can identify a child, class, teachers, school, city, or
-after-school program. Review `git diff` before every commit and never publish
-those local values.
+Start Telegram:
+
+```sh
+python bot.py
+```
+
+Send `/myid` to your bot, add the returned chat ID to `ALLOWED_CHAT_IDS`, then
+restart the process to load the changed settings. An empty allowlist blocks
+school-data commands; `/myid` remains available for setup.
+
+On Windows, ensure Notepad saves the file as `.env`, not `.env.txt`.
 
 ## Browser-cookie login (Windows)
 
-Cookie import is optional. Sign in normally on the official WEBTOP website,
-including any verification it requires. Run `python reconnect_webtop.py`, open
-`http://127.0.0.1:8767/`, and paste only your own `webToken` cookie into the local
-form. The receiver validates it with WEBTOP and stores it under `logs/` using
-Windows account encryption. The bot must run under that same Windows account.
-The cookie is never entered into a chat or checked into this repository.
+Sign in normally on the official WEBTOP website, completing any CAPTCHA or
+verification it requests. The bot can reuse that existing session.
 
-For automatic transfer from Chrome, follow
-[the session helper instructions](chrome-session-helper/README.md). Use the
-helper shipped in this repository; its public identity is independent of any
-private installation. A new cookie does not extend its server-side expiry.
-The existing password login remains a fallback when no imported cookie exists.
+### Manual import
 
-## Optional WhatsApp adapter
+1. From the project directory, run `python reconnect_webtop.py`.
+2. Open `http://127.0.0.1:8767/` on the same computer.
+3. In your signed-in WEBTOP tab, open Developer Tools, then
+   **Application → Storage → Cookies**. Find `webToken` and copy its value.
+4. Paste it into the local reconnect form and select **Validate and reconnect**.
+5. Start or continue using the bot under the same Windows account.
 
-`whatsapp_bot.py` connects to a separately installed OpenWA gateway. Copy
-`.env.whatsapp.example` to `.env.whatsapp` and set the local gateway URL, API-key
-file, session ID, bot number, allowed sender numbers, webhook secret, and family
-group ID. The gateway must send signed `message.received` webhooks to
-`http://127.0.0.1:8766/webhook` using the configured HMAC secret. Keep the gateway
-on loopback and run `python whatsapp_bot.py`. The adapter starts the cookie
-receiver too; do not also start `reconnect_webtop.py` on the same port.
+The receiver validates the cookie with WEBTOP and saves an encrypted copy at
+`logs/webtop-session.dpapi`. Windows account encryption protects the saved file;
+it does not extend the session's server-side lifetime.
 
-Free-text requests are parsed locally without a model API. Automatic alerts go
-to the configured family group. This repository contains no gateway account,
-telephone numbers, real group IDs, or browser profile.
+### Automatic transfer from Chrome
 
-School reminders use `school_calendar.json`, which is ignored by Git. Copy
-`school_calendar.example.json` and fill it in locally. Without a local file the
-empty example is used, so no real school dates are assumed. Timetable overrides,
-supplies, and vacations also ship empty. Keep your personal configuration local.
-The older printable guide describes Telegram setup; use the instructions above
-for cookie import and WhatsApp.
+Load the bundled [WEBTOP Session Helper](chrome-session-helper/README.md) as an
+unpacked extension and pair it with the local reconnect page. After normal
+website sign-in, it transfers the named cookie to the fixed loopback receiver.
+It stores a pairing code and cookie hash locally, not the cookie itself, and
+rejects redirects during transfer.
 
-## Security
+The helper does not sign in, bypass CAPTCHA, or renew an expired session by
+itself. **Password login remains a fallback when no saved cookie is available;
+there is currently no cookie-only mode.**
 
-- **The bot never asks for your password in Telegram.** It is read once from
-  `.env` on your own machine. If anything claiming to be this bot asks you to
-  type a password into a chat, it is not this bot.
-- `.env`, `.device_id`, `logs/`, runtime state, tunnel files, keys, and common
-  credential files are gitignored. **Never force-add them.**
-- Access is **fail-closed**: an empty `ALLOWED_CHAT_IDS` denies everyone rather than allowing everyone.
-- Every update passes a single authorization gate before any handler runs, with per-chat rate limiting.
-- A random device id is generated on first run and stored in `.device_id`. It is local to your install.
-- The raw-data debug command is not included. Application diagnostics avoid
-  deliberate username, chat-ID, and complete API-payload dumps. Treat all runtime
-  logs and delivery databases as private and never publish them.
-- The signature server binds only to loopback. Submissions require a short-lived,
-  single-use launch token plus authenticated Telegram Mini App data, and the
-  endpoint limits body size and request rate.
+The WhatsApp adapter starts the reconnect receiver automatically. Run only one
+receiver on port `8767`; do not also start `reconnect_webtop.py` in that case.
 
-If you fork or share your copy, double-check with `git status` that none of those
-files are staged.
+## Telegram
 
-## Offline checks
+| Command | Action |
+|---|---|
+| `/start` or `/1` | Open the main menu |
+| `/summary` | Request today's summary |
+| `/testschedule` | Request tomorrow's schedule and packing information |
+| `/myid` | Show your Telegram chat and user IDs |
+| `/menu on`, `/menu off`, `/menu hide` | Control the menu keyboard |
+| `/clear` | Clear reachable bot messages and return to the start screen |
+| `/0` | Reset the WEBTOP connection |
 
-Run `python tools/run_offline_tests.py` to test with fake credentials, temporary
-state, and external network access blocked. On Windows this includes a DPAPI
-round trip using only a dummy value. Run `node chrome-session-helper/background.test.cjs`
-for the browser helper. No test requires your own school cookie.
+Use the menu buttons for grades, discipline, messages, homework, and vacations.
+The raw-dashboard `/debug` command is not included in the public version.
 
-## Disclaimer
+### Signatures
 
-Not affiliated with or endorsed by SmartSchool. Use it with your own account, for
-your own family's data, at your own risk.
+Eligible parent messages offer a signature button. Draw in the Mini App,
+review the preview in Telegram, and confirm before it is submitted to WEBTOP.
+
+Keep `SIGNATURE_HOST=127.0.0.1` and `SIGNATURE_PORT=8765`. Set
+`SIGNATURE_PUBLIC_URL` to your HTTPS tunnel URL. If it is blank and
+`tools/cloudflared.exe` is installed, the bot starts a Cloudflare Quick Tunnel.
+Without either option, the canvas cannot be opened remotely.
+
+### Automatic schedules
+
+The daily summary is scheduled for 17:00 and the evening schedule for 19:00.
+Telegram currently uses a **fixed UTC+03:00 offset**. WhatsApp uses
+**Asia/Jerusalem**, including daylight-saving changes. Their local delivery
+times can therefore differ during winter. The computer and relevant process
+must be running; WhatsApp supports same-day catch-up for missed daily jobs.
+
+For Windows background startup, see `setup_autostart.ps1`. Cookie-enabled
+processes must run under the Windows account that imported the session.
+
+## WhatsApp (optional)
+
+The adapter connects to a **separate OpenWA installation**. This repository does
+not include a gateway account or linked WhatsApp session.
+
+1. Keep the gateway on loopback, normally `http://127.0.0.1:2785`.
+2. Copy `.env.whatsapp.example` to `.env.whatsapp` and fill in your own values.
+3. Configure the gateway to send signed `message.received` webhooks to
+   `http://127.0.0.1:8766/webhook`.
+4. Run `python whatsapp_bot.py` from the project directory.
+
+The adapter also reads the shared `.env` settings described above.
+
+| WhatsApp setting | Purpose |
+|---|---|
+| `OPENWA_URL` | Local gateway URL |
+| `OPENWA_API_KEY_FILE` | Path to the gateway's local API-key file |
+| `OPENWA_SESSION_ID` | Your gateway session ID |
+| `WHATSAPP_BOT_NUMBER` | Expected linked account number, in international digits |
+| `WHATSAPP_ALLOWED_NUMBERS` | Allowed senders, separated by commas, in international digits |
+| `WHATSAPP_NOTIFICATION_GROUP` | Required family group ID for automatic alerts and reminders |
+| `WHATSAPP_WEBHOOK_SECRET` | HMAC secret shared with the gateway |
+| `WHATSAPP_PORT` | Adapter port; defaults to `8766` |
+
+Only configured senders can request school data. Group commands require both
+the configured group and an allowed sender. Automatic alerts are routed to the
+configured family group. Parent signatures remain a Telegram feature.
+
+Example Hebrew requests, using no real school information:
+
+```text
+מה יש מחר?
+שיעורי בית להיום
+היו שיעורי בית בכפל וחילוק?
+לוח חופשות
+החיבור עובד?
+```
+
+## School configuration
+
+| File | Purpose |
+|---|---|
+| `schedule_overrides.py` | Optional manual timetable; ships empty |
+| `supplies.py` | Optional subject and weekday supplies; ships empty |
+| `vacation_calendar.py` | Optional vacations and short days; ships empty |
+| `school_calendar.example.json` | Empty template for exams, assignments, and reminders |
+
+Copy `school_calendar.example.json` to `school_calendar.json` before adding
+school dates. The real JSON file is ignored by Git. Without it, the adapter
+uses the empty example. Exam and assignment reminders are configured for
+one week and one day beforehand, at 17:00 Asia/Jerusalem.
+
+The Python configuration files are tracked source files. If you add your own
+class, teacher, school, or timetable details to them, **do not commit those
+changes**. Review `git diff` and the staged files before sharing any copy.
+
+## Privacy and data flow
+
+- **WEBTOP** receives authentication and school-data requests. Cookie validation
+  contacts WEBTOP; it is not an offline-only operation.
+- **Telegram and WhatsApp** receive the school content you request or configure
+  for automatic delivery. The bot is not a local-only viewer.
+- **The signature tunnel provider** carries canvas submissions, including
+  strokes and Telegram Mini App authentication data. Telegram receives the
+  signature preview; WEBTOP receives the confirmed signature.
+- **Your computer** stores credentials, encrypted imported sessions, pairing
+  state, and runtime logs/databases. Treat all of these as private.
+- **GitHub** receives source code and synthetic examples, not your runtime data.
+  Ignore rules cover credentials, cookie exports, sessions, logs, databases,
+  private attachments, and common backups. Never force-add these files.
+
+Never paste passwords, cookies, or pairing codes into chats, issues, or pull
+requests. Ignore rules do not protect tracked source files you personalize,
+and they do not prevent manual uploads or copying the entire folder.
+
+## Checks and troubleshooting
+
+Run the Python regression suite with fake credentials, temporary state, and
+external networking blocked:
+
+```sh
+python -B tools/run_offline_tests.py
+```
+
+On Windows this includes a DPAPI round trip with a dummy value. The encryption
+check requires a usable Windows account profile. Check the Chrome helper with:
+
+```sh
+node chrome-session-helper/background.test.cjs
+```
+
+| Symptom | Check |
+|---|---|
+| Bot denies your commands | Set `ALLOWED_CHAT_IDS`, then restart the bot |
+| WEBTOP needs verification | Sign in normally in the browser, then import or sync its new cookie |
+| Imported cookie cannot be opened | Run under the same Windows account that imported it |
+| Reconnect port is already in use | Keep one receiver; the WhatsApp adapter already starts it |
+| Calendars or packing lists are empty | Add your own private configuration; no real school data ships here |
+| Signature canvas is unavailable | Configure an HTTPS tunnel or install `cloudflared` separately |
+
+[Hebrew installation guide](INSTALL.he.md) · [Printable guide](install-guide-he.pdf)
+
+The older guides cover Telegram setup. This README and the session helper guide
+are the current references for cookie import and WhatsApp.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+[MIT](LICENSE). Not affiliated with or endorsed by SmartSchool / WEBTOP.
+Use only accounts and school data you are authorized to access.
