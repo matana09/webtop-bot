@@ -1,10 +1,13 @@
 """Convert raw Webtop API responses to Telegram HTML messages."""
 import html
+import json
 import logging
 import re
 from datetime import date, timedelta
 from html.parser import HTMLParser
 from typing import Any
+from schedule_overrides import apply as _apply_schedule_overrides
+from schedule_overrides import for_day as _schedule_for_day
 
 logger = logging.getLogger(__name__)
 
@@ -16,6 +19,8 @@ ISRAELI_DAYS = {
 
 def e(text: Any) -> str:
     return html.escape(str(text) if text is not None else "")
+
+
 
 
 class _MessageTextParser(HTMLParser):
@@ -98,22 +103,11 @@ def _trunc(text: str, n: int) -> str:
     return text[:n] if len(text) > n else text
 
 
-def format_schedule(data: Any, week_index: int = 0) -> str:
-    """Table view: rows=hours, columns=days. Falls back to classic on error."""
-    label = "השבוע" if week_index == 0 else f"שבוע {week_index:+d}"
-
-    if not isinstance(data, dict) or not data.get("status"):
-        err = e(data.get("errorDescription", "שגיאה") if isinstance(data, dict) else data)
-        return f"🗓️ <b>מערכת שעות</b>\n\nשגיאה: {err}"
-
-    days = data.get("data") or []
-    if not days:
-        return f"🗓️ <b>מערכת שעות - {e(label)}</b>\n\nלא נמצאו שיעורים"
-
-    # Build matrix: hour_num -> day_idx -> subject
-    matrix: dict[int, dict[int, str]] = {}
+def _schedule_matrix(data: Any) -> tuple[dict, set[int]]:
+    """Use the printed timetable for text views, just as the PNG/daily views do."""
+    days = (data.get("data") or []) if isinstance(data, dict) and data.get("status") else []
+    matrix: dict[int, dict[int, tuple[str, str, str]]] = {}
     day_indices: set[int] = set()
-
     for day in days:
         day_idx = day.get("dayIndex", 0)
         if day_idx not in _DAY_LABELS:
@@ -128,9 +122,18 @@ def format_schedule(data: Any, week_index: int = 0) -> str:
                 subject = (lesson.get("subject") or "").strip()
                 if subject in _SKIP_SUBJECTS:
                     continue
-                matrix.setdefault(hour_num, {})[day_idx] = subject
+                teacher = f"{lesson.get('teacherPrivateName') or ''} {lesson.get('teacherLastName') or ''}".strip()
+                matrix.setdefault(hour_num, {})[day_idx] = (subject, teacher, "")
                 break  # first real subject per slot
 
+    _apply_schedule_overrides(matrix, day_indices)
+    return matrix, day_indices
+
+
+def format_schedule(data: Any, week_index: int = 0) -> str:
+    """Table view: rows=hours, columns=days. Falls back to classic on error."""
+    label = "השבוע" if week_index == 0 else f"שבוע {week_index:+d}"
+    matrix, day_indices = _schedule_matrix(data)
     if not matrix:
         return format_schedule_classic(data, week_index)
 
@@ -149,60 +152,51 @@ def format_schedule(data: Any, week_index: int = 0) -> str:
     for hour in sorted_hours:
         cells = []
         for d in sorted_days:
-            subj = matrix.get(hour, {}).get(d, "")
+            cell = matrix.get(hour, {}).get(d)
+            subj = cell[0] if cell else ""
             cells.append(_trunc(subj, CW).ljust(CW) if subj else "·" * 3 + "  ")
         rows.append(f"{hour:<2}" + SEP + SEP.join(cells))
 
     table = "\n".join(rows)
-    return f"🗓️ <b>מערכת שעות - {e(label)}</b>\n\n<pre>{html.escape(table)}</pre>"
+    text = f"🗓️ <b>מערכת שעות - {e(label)}</b>\n\n<pre>{html.escape(table)}</pre>"
+    # Unit names do not fit the compact table cells. Show each once per day.
+    topics = []
+    for day_idx in sorted_days:
+        day_topics = dict.fromkeys(
+            (cell[0], cell[2]) for hour in sorted_hours
+            if (cell := matrix[hour].get(day_idx)) and cell[2]
+        )
+        for subject, topic in day_topics:
+            topics.append(f"<b>יום {e(ISRAELI_DAYS[day_idx])}:</b> {e(subject)} — {e(topic)}")
+    return text + ("\n\n" + "\n".join(topics) if topics else "")
 
 
 def format_schedule_classic(data: Any, week_index: int = 0) -> str:
-    """Original list-per-day format. Kept as fallback / checkpoint."""
+    """List-per-day fallback using the same printed timetable as the image."""
     label = "השבוע" if week_index == 0 else f"שבוע {week_index:+d}"
-
-    if not isinstance(data, dict) or not data.get("status"):
-        err = e(data.get("errorDescription", "שגיאה") if isinstance(data, dict) else data)
-        return f"🗓️ <b>מערכת שעות</b>\n\nשגיאה: {err}"
-
-    days = data.get("data") or []
-    if not days:
+    matrix, day_indices = _schedule_matrix(data)
+    if not matrix:
         return f"🗓️ <b>מערכת שעות - {e(label)}</b>\n\nלא נמצאו שיעורים"
 
     lines = [f"🗓️ <b>מערכת שעות - {e(label)}</b>\n"]
 
-    for day in days:
-        day_idx = day.get("dayIndex", 0)
+    for day_idx in sorted(day_indices):
         day_name = ISRAELI_DAYS.get(day_idx, f"יום {day_idx}")
         lines.append(f"\n<b>יום {e(day_name)}:</b>")
 
         has_lessons = False
-        for slot in day.get("hoursData") or []:
-            schedule = slot.get("scheduale") or []
-            if not schedule:
+        for hour_num in sorted(matrix):
+            cell = matrix[hour_num].get(day_idx)
+            if not cell:
                 continue
-
-            hour_num = slot.get("hour", "")
-            seen = set()
-            for lesson in schedule:
-                subject = lesson.get("subject") or ""
-                first = lesson.get("teacherPrivateName") or ""
-                last = lesson.get("teacherLastName") or ""
-                teacher = f"{first} {last}".strip()
-                room = lesson.get("room") or ""
-
-                key = (subject, teacher)
-                if key in seen:
-                    continue
-                seen.add(key)
-
-                line = f"  <code>{hour_num}.</code> {e(subject)}"
-                if teacher:
-                    line += f" — {e(teacher)}"
-                if room:
-                    line += f" <i>{e(room)}</i>"
-                lines.append(line)
-                has_lessons = True
+            subject, teacher, topic = cell
+            line = f"  <code>{hour_num}.</code> {e(subject)}"
+            if topic:
+                line += f" ({e(topic)})"
+            if teacher:
+                line += f" — {e(teacher)}"
+            lines.append(line)
+            has_lessons = True
 
         if not has_lessons:
             lines.append("  אין שיעורים")
@@ -211,6 +205,23 @@ def format_schedule_classic(data: Any, week_index: int = 0) -> str:
 
 
 # ── Homework + Lessons ────────────────────────────────────────────────────────
+
+def homework_subject_name(lesson: dict, day_index: int) -> str:
+    """Use the subject returned by Webtop without assuming a class timetable."""
+    return (lesson.get("subject_name") or "").strip()
+
+
+def homework_subject(lesson: dict, day_index: int) -> str:
+    """Return an HTML-safe heading including the day's timetable unit."""
+    subject = homework_subject_name(lesson, day_index)
+    topics = {
+        topic for scheduled_subject, _, topic in (_schedule_for_day(day_index) or {}).values()
+        if scheduled_subject == subject and topic
+    }
+    if len(topics) == 1:
+        return e(f"{subject} ({next(iter(topics))})")
+    return e(subject)
+
 
 def message_files(message: dict) -> list[dict]:
     """Return unique downloadable files from a full inbox message."""
@@ -262,7 +273,7 @@ def format_homework(data: Any) -> str:
         entry_num = 0
         for slot in day.get("hoursData") or []:
             for lesson in slot.get("scheduale") or []:
-                subject = e(lesson.get("subject_name") or "")
+                subject = homework_subject(lesson, day_idx)
                 teacher = e(lesson.get("teacher") or "")
                 topic = e(lesson.get("descClass") or "")
                 hw = e(lesson.get("homeWork") or "")
@@ -323,7 +334,7 @@ def format_homework_day(data: Any, day_index: int) -> str:
     entry_num = 0
     for slot in day_data.get("hoursData") or []:
         for lesson in slot.get("scheduale") or []:
-            subject = e(lesson.get("subject_name") or "")
+            subject = homework_subject(lesson, day_index)
             topic = e(lesson.get("descClass") or "")
             hw = e(lesson.get("homeWork") or "")
             has_files = bool(homework_files(lesson))
@@ -361,7 +372,10 @@ def format_notifications(data: Any) -> str:
         items = data
 
     if not items:
-        logger.info("No notifications returned")
+        # The payload goes to the log, not to the chat: an empty inbox is a
+        # normal state, and dumping the envelope at the user makes it look
+        # like a failure.
+        logger.warning("Notification response contained no items")
         return "🔔 <b>התראות</b>\n\nאין התראות חדשות"
 
     lines = [f"🔔 <b>התראות</b> ({len(items)})\n"]
@@ -466,7 +480,7 @@ def format_messages(data: Any, month_offset: int = 0) -> str:
         all_messages = data
 
     if not all_messages:
-        logger.info("No messages returned")
+        logger.warning("Message response contained no items")
         return "📬 <b>הודעות</b>\n\nאין הודעות"
 
     messages = messages_for_month(all_messages, month_offset)

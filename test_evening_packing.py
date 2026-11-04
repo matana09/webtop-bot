@@ -29,17 +29,17 @@ class SummaryMenuTests(unittest.IsolatedAsyncioTestCase):
             [MAIN_SCREEN_LABEL],
         )
 
-    async def test_summary_retries_homework_with_fresh_session(self):
+    async def test_summary_does_not_replay_unclassified_service_failures(self):
         homework = AsyncMock(
             side_effect=[RuntimeError("temporary"), {"status": True, "data": []}]
         )
         with patch.object(notifier.webtop, "get_homework", homework), patch.object(
             notifier.webtop, "reset", AsyncMock()
         ) as reset:
-            result = await notifier._summary_homework()
-        self.assertEqual(result, {"status": True, "data": []})
-        self.assertEqual(homework.await_count, 2)
-        reset.assert_awaited_once()
+            with self.assertRaisesRegex(RuntimeError, "temporary"):
+                await notifier._summary_homework()
+        self.assertEqual(homework.await_count, 1)
+        reset.assert_not_awaited()
 
     async def test_summary_button_uses_daily_summary_builder(self):
         message = SimpleNamespace(message_id=456)

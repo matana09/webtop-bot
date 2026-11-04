@@ -73,9 +73,11 @@ def _minutes(clock: str) -> int:
     return int(hours) * 60 + int(mins)
 
 
-def _supplies_note(hour_lessons: dict[int, tuple[str, str, str]], when: str) -> str:
+def _supplies_note(hour_lessons: dict[int, tuple[str, str, str]], when: str,
+                   day_idx: int) -> str:
     """What to pack for the lessons actually shown, or '' when nothing is needed."""
-    packed = _supplies.for_lessons(lesson for _, lesson in sorted(hour_lessons.items()))
+    packed = _supplies.for_lessons(
+        (lesson for _, lesson in sorted(hour_lessons.items())), day_idx=day_idx)
     if not packed:
         return ""
     lines = [f"🎒 <b>מה להכניס לתיק {when}:</b>"]
@@ -129,7 +131,7 @@ def _format_day(day_idx: int, hour_lessons: dict[int, tuple[str, str, str]],
     if day_end:
         lines.append(f"\n🔔 <b>{end_label}: {day_end}</b>")
 
-    packing = _supplies_note(hour_lessons, when) if include_supplies else ""
+    packing = _supplies_note(hour_lessons, when, day_idx) if include_supplies else ""
     if packing:
         lines.append(f"\n{packing}")
 
@@ -177,9 +179,9 @@ async def _today_schedule_text(include_supplies: bool = True) -> str:
     return _with_short_day_note(today, text)
 
 
-async def _tomorrow_schedule_text(include_supplies: bool = True) -> str:
+async def _tomorrow_schedule_text(include_supplies: bool = True, *, today: date | None = None) -> str:
     """Formatted schedule for tomorrow (used in the 19:00 evening message)."""
-    tomorrow     = date.today() + timedelta(days=1)
+    tomorrow     = (today or date.today()) + timedelta(days=1)
     tomorrow_idx = tomorrow.isoweekday() % 7 + 1   # Sun=1…Fri=6, Sat=7
 
     if tomorrow_idx == 7:
@@ -209,7 +211,8 @@ async def _packing_for_date(day: date):
         times = _sched_times.hour_times_for_day(day_idx)
         lessons = {hour: lesson for hour, lesson in lessons.items()
                    if _minutes(times.get(hour, ("0:00", ""))[0]) < _minutes(short.ends_at)}
-    return _supplies.for_lessons(lesson for _, lesson in sorted(lessons.items()))
+    return _supplies.for_lessons(
+        (lesson for _, lesson in sorted(lessons.items())), day_idx=day_idx)
 
 
 def _packing_message(title: str, groups, empty: str) -> str:
@@ -256,22 +259,14 @@ async def tomorrow_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if query:
         await query.answer()
 
-    schedule_text = await _tomorrow_schedule_text(include_supplies=False)
-    if not schedule_text:
-        schedule_text = "🗓️ לא נמצאה מערכת שעות למחר."
+    from notifier import _build_evening_messages
+
+    schedule_text, *bag_messages = await _build_evening_messages(date.today())
 
     if query:
         await query.edit_message_text(schedule_text, parse_mode="HTML")
     else:
         await update.message.reply_text(schedule_text, parse_mode="HTML")
-
-    try:
-        bag_messages = await _evening_bag_messages(date.today())
-    except Exception:
-        bag_messages = ["🎒 לא ניתן לטעון את רשימת הציוד למחר."]
-
-    if not bag_messages:
-        bag_messages = ["🎒 אין לימודים מחר, לכן אין ציוד להוציא או להכניס לתיק."]
 
     chat_id = update.effective_chat.id
     for index, message in enumerate(bag_messages):

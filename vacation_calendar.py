@@ -126,3 +126,13 @@ def format_list(today: date | None = None) -> str:
     for item in short_days:
         lines.extend(("", f"{item.emoji} <b>{item.name}</b>", f"{fmt_day(item.day)} — עד {item.ends_at}"))
     return "\n".join(lines)
+
+
+def fmt_camp(vac: Vacation) -> str:
+    """The camp line for a vacation, or '' when the צהרון is closed throughout."""
+    camp = vac.camp
+    if not camp:
+        return ""
+    span = fmt_day(camp.start) if camp.start == camp.end else f"{fmt_day(camp.start)} – {fmt_day(camp.end)}"
+    days = "יום קייטנה אחד" if camp.days == 1 else f"{camp.days} ימי קייטנה"
+    return f"🏕️ קייטנת צהרון: {span} ({days})"

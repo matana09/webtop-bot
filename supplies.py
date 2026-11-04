@@ -1,42 +1,36 @@
-"""Optional packing-list configuration.
+"""Optional supplies configuration. Add your own values locally; none are shipped."""
 
-The public repository intentionally contains no real class list. Add your own
-subject names and supplies locally. Keep personal copies out of Git if they
-identify a child, class, teacher, or school.
-"""
-
-BY_SUBJECT: dict[str, tuple[str, ...]] = {
-    # "Mathematics": ("Notebook", "Workbook"),
-    # "Science": ("Notebook",),
-}
+BY_SUBJECT: dict[str, tuple[str, ...]] = {}
+BY_WEEKDAY: dict[int, tuple[str, ...]] = {}
 
 
 def for_subjects(subjects) -> list[tuple[str, tuple[str, ...]]]:
-    """Return configured supplies in lesson order, without duplicate subjects."""
+    """(subject, items) for the day's lessons — in lesson order, without repeats."""
     seen: set[str] = set()
-    result: list[tuple[str, tuple[str, ...]]] = []
+    out: list[tuple[str, tuple[str, ...]]] = []
     for subject in subjects:
         items = BY_SUBJECT.get(subject)
         if items and subject not in seen:
             seen.add(subject)
-            result.append((subject, items))
-    return result
+            out.append((subject, items))
+    return out
 
-
-def for_lessons(lessons) -> list[tuple[str, tuple[str, ...]]]:
-    """Add an optional lesson topic to the configured subject supplies."""
+def for_lessons(lessons, day_idx: int | None = None) -> list[tuple[str, tuple[str, ...]]]:
+    """Include unit materials and weekday extras, without repeating notebooks."""
     lessons = list(lessons)
     grouped = dict(for_subjects(subject for subject, _, _ in lessons))
     for subject, _, topic in lessons:
         if subject in grouped and topic:
-            item = f"Topic materials: {topic}"
-            if item not in grouped[subject]:
-                grouped[subject] = (*grouped[subject], item)
+            item = f"חומרי הלימוד בנושא ״{topic}״"
+            items = grouped.get(subject, ())
+            if item not in items:
+                grouped[subject] = (*items, item)
+    if lessons and day_idx in BY_WEEKDAY:
+        grouped["ציוד נוסף"] = BY_WEEKDAY[day_idx]
     return list(grouped.items())
 
-
 def to_remove(previous, tomorrow) -> list[tuple[str, tuple[str, ...]]]:
-    """Return supplies present previously but unnecessary tomorrow."""
+    """Compare subject-specific materials; equal notebook labels may differ."""
     needed = dict(tomorrow)
     result = []
     for subject, items in previous:

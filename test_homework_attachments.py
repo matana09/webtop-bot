@@ -66,6 +66,16 @@ def _homework_data():
 
 
 class HomeworkAttachmentTests(unittest.IsolatedAsyncioTestCase):
+    async def test_missing_download_prevents_freezing_an_incomplete_daily_summary(self):
+        bot = SimpleNamespace(send_photo=AsyncMock(), send_document=AsyncMock(), send_message=AsyncMock())
+        with patch('handlers.homework_attachments.webtop.download_message_file', AsyncMock(side_effect=OSError('offline'))):
+            with self.assertRaisesRegex(RuntimeError, 'summary will retry'):
+                await send_homework_attachments(bot, 123, _homework_data(), 0, 5,
+                                                text='Daily summary', require_complete=True)
+        bot.send_photo.assert_not_awaited()
+        bot.send_document.assert_not_awaited()
+        bot.send_message.assert_not_awaited()
+
     def test_homework_text_has_lesson_without_filename_placeholders(self):
         text = format_homework_day(_homework_data(), 5)
 

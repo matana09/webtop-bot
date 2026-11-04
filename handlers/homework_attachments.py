@@ -9,7 +9,7 @@ from pathlib import Path
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputFile, Update
 from telegram.ext import ContextTypes
 
-from formatters import homework_files, split_telegram_html
+from formatters import homework_files, homework_subject_name, split_telegram_html
 from handlers.auth import restricted
 from homework_card import plain_text, render_card
 from webtop_service import webtop
@@ -41,9 +41,13 @@ def homework_files_for_day(
             continue
         if date_str is None and day.get("dayIndex") != day_index:
             continue
+        try:
+            subject_day = _date.fromisoformat((day.get("date") or "")[:10]).isoweekday() % 7 + 1
+        except ValueError:
+            subject_day = day.get("dayIndex") or day_index or 0
         for slot in day.get("hoursData") or []:
             for lesson in slot.get("scheduale") or []:
-                subject = str(lesson.get("subject_name") or "")
+                subject = homework_subject_name(lesson, subject_day)
                 for file_info in homework_files(lesson):
                     key = (
                         str(file_info.get("fileUrl")),
@@ -74,6 +78,7 @@ async def send_homework_attachments(
     date_str: str | None = None,
     text: str = "",
     reply_markup: InlineKeyboardMarkup | None = None,
+    require_complete: bool = False,
 ) -> None:
     """Send the heading, image previews and lesson text as one photo message."""
     files = homework_files_for_day(data, day_index=day_index, date_str=date_str)
@@ -91,7 +96,10 @@ async def send_homework_attachments(
                 documents.append((content, filename, subject))
         except Exception as exc:
             failures.append(source_name)
-            logger.warning("Could not send a homework attachment: %s", exc)
+            logger.warning("Could not send homework attachment %s: %s", source_name, exc)
+
+    if failures and require_complete:
+        raise RuntimeError('School attachments are incomplete; summary will retry')
 
     heading, _, body = text.partition("\n")
     body = body.strip()
@@ -128,7 +136,7 @@ async def send_homework_attachments(
                     )
                 except Exception as photo_exc:
                     failures.append(filename)
-                    logger.warning("Could not send a homework image: %s", photo_exc)
+                    logger.warning("Could not send homework image %s: %s", filename, photo_exc)
             chunks = split_telegram_html(text)
             for index, chunk in enumerate(chunks):
                 await bot.send_message(

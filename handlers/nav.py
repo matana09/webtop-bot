@@ -144,7 +144,7 @@ async def push_menu(context: ContextTypes.DEFAULT_TYPE, chat_id: int) -> None:
         await context.bot.send_message(chat_id, _PUSH_TEXT, reply_markup=reply_menu())
         logger.info("Pushed the menu")
     except Exception as exc:
-        logger.warning("Could not push the menu: %s", exc)
+        logger.warning("Could not push the menu (%s)", type(exc).__name__)
 
 
 @restricted

@@ -48,7 +48,11 @@ async def _add_message_statuses(messages: list[dict]) -> list[dict]:
                     data.get("signature")
                 )
             except Exception as exc:
-                logger.warning("Could not load a message signature status: %s", exc)
+                logger.warning(
+                    "Could not load signature status for message %s: %s",
+                    message_id,
+                    exc,
+                )
         decorated.append(item)
     return decorated
 
@@ -127,7 +131,7 @@ async def _show_one_message(query, context, month_offset: int, index: int) -> No
         except Exception as exc:
             filename = str(file_info.get("fileName") or "קובץ מצורף")
             failures.append(filename)
-            logger.warning("Could not download a message attachment: %s", exc)
+            logger.warning("Could not download attachment %s: %s", filename, exc)
 
     for file_index, (content, filename) in enumerate(downloads):
         method, payload, continuation = attachment_payload(

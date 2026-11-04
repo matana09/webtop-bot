@@ -10,10 +10,11 @@ from telegram.ext import ContextTypes
 
 from config import ALLOWED_CHAT_IDS
 from webtop_service import webtop
-from formatters import homework_files, message_body, message_files, split_telegram_html
+from formatters import homework_files, homework_subject, message_body, message_files, split_telegram_html
 from message_attachment import attachment_payload
 import main_screen_state
 import vacation_calendar
+from discipline_feed import discipline_key, legacy_discipline_key
 
 logger = logging.getLogger(__name__)
 _STATE_FILE = "notification_state.json"
@@ -44,12 +45,7 @@ def _save(state: dict):
 # ── key helpers ───────────────────────────────────────────────────────────────
 
 def _disc_key(ev: dict) -> str:
-    return "|".join([
-        (ev.get("eventDate") or "")[:10],
-        ev.get("eventType") or "",
-        ev.get("subjectName") or "",
-        ev.get("teacherName") or "",
-    ])
+    return discipline_key(ev)
 
 
 def _hw_key(lesson: dict, date_str: str) -> str:
@@ -220,7 +216,7 @@ async def _deliver_pending_messages(bot, state: dict) -> None:
                     _save(state)
             except Exception as exc:
                 complete = False
-                logger.warning("Message delivery failed; will retry: %s", exc)
+                logger.warning("Message delivery failed; will retry (%s)", type(exc).__name__)
 
         if complete:
             state["messages"] = list(set(state["messages"]) | {key})
@@ -229,7 +225,11 @@ async def _deliver_pending_messages(bot, state: dict) -> None:
 
 
 def _fmt_homework(lesson: dict, date_str: str) -> str:
-    subject = html.escape(lesson.get("subject_name") or "")
+    try:
+        day_index = _date.fromisoformat(date_str[:10]).isoweekday() % 7 + 1
+    except (ValueError, TypeError):
+        day_index = 0
+    subject = homework_subject(lesson, day_index)
     hw      = html.escape((lesson.get("homeWork") or "")[:250])
     lines = [f"📚 <b>שיעורי בית חדשים!</b>"]
     if date_str:
@@ -271,10 +271,13 @@ async def check_notifications(context: ContextTypes.DEFAULT_TYPE):
                     stale["discipline"] += 1
                     continue
                 key = _disc_key(ev)
-                if key not in seen_disc:
-                    seen_disc.add(key)
-                    if not first_run:
-                        alerts.append(_fmt_discipline(ev))
+                legacy_key = legacy_discipline_key(ev)
+                already_seen = key in seen_disc or legacy_key in seen_disc
+                seen_disc.add(key)
+                if key != legacy_key:
+                    seen_disc.discard(legacy_key)
+                if not already_seen and not first_run:
+                    alerts.append(_fmt_discipline(ev))
     except Exception as exc:
         logger.warning("Discipline poll failed: %s", exc)
 
@@ -365,7 +368,7 @@ async def check_notifications(context: ContextTypes.DEFAULT_TYPE):
                     main_screen_state.add_notification_msg(chat_id, sent.message_id)
                     await asyncio.sleep(0.4)  # Telegram rate limit: max 30 msg/sec
             except Exception as exc:
-                logger.error("Sending an alert failed: %s", exc)
+                logger.error("Send alert failed (%s)", type(exc).__name__)
 
     await _deliver_pending_messages(context.bot, state)
 
@@ -376,17 +379,13 @@ async def check_notifications(context: ContextTypes.DEFAULT_TYPE):
 # ── daily end-of-day summary ──────────────────────────────────────────────────
 
 async def _summary_homework(week_index: int = 0) -> dict:
-    """Fetch homework once more with a fresh session after a transient failure."""
-    try:
-        return await webtop.get_homework(week_index=week_index)
-    except Exception as exc:
-        logger.warning("Daily summary homework fetch failed; retrying: %s", exc)
-        await webtop.reset()
-        return await webtop.get_homework(week_index=week_index)
+    """Use the shared bounded retries instead of adding a second retry loop."""
+    return await webtop.get_homework(week_index=week_index)
 
 
 async def _build_daily_summary_payload(
     summary_date: _date | None = None,
+    require_complete: bool = False,
 ) -> tuple[str, dict]:
     """Build one day's summary and return the homework data used for it."""
     summary_date = summary_date or _date.today()
@@ -402,6 +401,10 @@ async def _build_daily_summary_payload(
     hw_data: dict = {}
     try:
         hw_data = await _summary_homework(week_index)
+        if not (isinstance(hw_data, dict) and hw_data.get('status') and isinstance(hw_data.get('data'), list)):
+            raise RuntimeError('School homework feed is unavailable')
+        if not any((day.get('date') or '')[:10] == summary_date_str for day in hw_data['data']):
+            raise RuntimeError('School homework feed does not contain the requested day')
         entries = []
         if isinstance(hw_data, dict) and hw_data.get("status"):
             for day in hw_data.get("data") or []:
@@ -409,7 +412,7 @@ async def _build_daily_summary_payload(
                     continue
                 for slot in day.get("hoursData") or []:
                     for lesson in slot.get("scheduale") or []:
-                        subject = html.escape(lesson.get("subject_name") or "")
+                        subject = homework_subject(lesson, summary_date.isoweekday() % 7 + 1)
                         topic   = html.escape((lesson.get("descClass") or "").strip())
                         hw      = html.escape((lesson.get("homeWork") or "").strip())
                         has_files = bool(homework_files(lesson))
@@ -430,11 +433,15 @@ async def _build_daily_summary_payload(
             lines.append("📚 אין שיעורי בית או נושאי שיעור ליום זה 🎉")
     except Exception as exc:
         logger.warning("Daily summary homework failed: %s", exc)
+        if require_complete:
+            raise RuntimeError('School homework data is incomplete; summary will retry') from None
         lines.append("📚 שגיאה בטעינת שיעורי בית")
 
     # ── disciplinary incidents + מילות טוב ──────────────────────────────────
     try:
         disc_data = await webtop.get_discipline_events()
+        if not (isinstance(disc_data, dict) and disc_data.get('status') and isinstance(disc_data.get('data'), dict)):
+            raise RuntimeError('School event feed is unavailable')
         good_words = []
         incidents = []
         if isinstance(disc_data, dict) and disc_data.get("status"):
@@ -465,6 +472,9 @@ async def _build_daily_summary_payload(
             lines.extend(good_words)
     except Exception as exc:
         logger.warning("Daily summary discipline failed: %s", exc)
+        if require_complete:
+            raise RuntimeError('School event data is incomplete; summary will retry') from None
+        lines.append('\n⚠️ לא ניתן לטעון כרגע את המילים הטובות ואירועי המשמעת.')
 
     return "\n".join(lines), hw_data
 
@@ -482,7 +492,11 @@ async def send_daily_summary(context: ContextTypes.DEFAULT_TYPE):
         return
     if vacation_calendar.on_date(today):  # no school day to summarise
         return
-    text, homework_data = await _build_daily_summary_payload(today)
+    strict = bool(getattr(context, 'require_complete_school_data', False))
+    if strict:
+        text, homework_data = await _build_daily_summary_payload(today, require_complete=True)
+    else:
+        text, homework_data = await _build_daily_summary_payload(today)
     from handlers.homework_attachments import (
         homework_week_index,
         send_homework_attachments,
@@ -497,18 +511,45 @@ async def send_daily_summary(context: ContextTypes.DEFAULT_TYPE):
                 today.isoweekday() % 7 + 1,
                 date_str=today.isoformat(),
                 text=text,
+                **({'require_complete': True} if strict else {}),
             )
         except Exception as exc:
-            logger.error("Sending the daily summary failed: %s", exc)
+            logger.error("Daily summary send failed (%s)", type(exc).__name__)
 
 
 # ── evening schedule (19:00) ──────────────────────────────────────────────────
 
-async def _build_evening_start_screen() -> str:
+async def _build_evening_start_screen(today: _date | None = None) -> str:
     """Build start-screen with TOMORROW's schedule for the 19:00 message."""
     from handlers.start import _tomorrow_schedule_text, build_start_screen
 
-    return build_start_screen(await _tomorrow_schedule_text(include_supplies=False))
+    return build_start_screen(await _tomorrow_schedule_text(include_supplies=False, today=today))
+
+
+async def _build_evening_messages(today: _date) -> list[str]:
+    """Shared content for the 19:00 notification and requests for tomorrow."""
+    from handlers.start import _evening_bag_messages
+
+    text = await _build_evening_start_screen(today)
+    # One-time parent notice for the 3 November evening message only.
+    if today.isoformat() == "2026-11-03":
+        text += (
+            "\n\nכיתתנו תצא מחר למרכז מיה – "
+            "<b>מרכז הדרכה לרכיבה נכונה על אופניים</b>🚴‍♀️🚴‍♂️\n"
+            "ביום רביעי ה4/11 מהשעה 10:00\n\n"
+            "<b>לכל מפגש יש להביא</b>:\n"
+            "----------------\n"
+            "אוכל, מים, חטיף, נעליים סגורות (לא נעלי בובה) וכובע שמש.\n\n"
+            "<b>לבנות</b> – להגיע עם קוקו נמוך (כדי שהקסדה תשב בצורה תקינה) "
+            "<b>מומלץ להגיע עם מכנסיים למען הנוחות</b>\n\n"
+            "מערכת רגילה למעט שיעורים 3,4,5 + תיק קטן."
+        )
+    try:
+        bag_messages = await _evening_bag_messages(today)
+    except Exception as exc:
+        logger.warning("Evening packing list failed: %s", exc)
+        bag_messages = ["🎒 לא ניתן לטעון את רשימת הציוד למחר. נסו לפתוח שוב את מערכת השעות."]
+    return [text, *bag_messages]
 
 
 async def send_evening_schedule(context: ContextTypes.DEFAULT_TYPE):
@@ -526,20 +567,14 @@ async def send_evening_schedule(context: ContextTypes.DEFAULT_TYPE):
     tomorrow = today + timedelta(days=1)
     if vacation_calendar.on_date(tomorrow) and vacation_calendar.on_date(today):
         return
-    text = await _build_evening_start_screen()
-    from handlers.start import _evening_bag_messages
-    try:
-        bag_messages = await _evening_bag_messages(today)
-    except Exception as exc:
-        logger.warning("Evening packing list failed: %s", exc)
-        bag_messages = ["🎒 לא ניתן לטעון את רשימת הציוד למחר. נסו לפתוח שוב את מערכת השעות."]
+    messages = await _build_evening_messages(today)
     for chat_id in ALLOWED_CHAT_IDS:
         try:
-            for message in [text, *bag_messages]:
+            for message in messages:
                 for chunk in split_telegram_html(message):
                     await context.bot.send_message(
                         chat_id=chat_id, text=chunk,
                         parse_mode="HTML", reply_markup=reply_menu(),
                     )
         except Exception as exc:
-            logger.error("Sending the evening schedule failed: %s", exc)
+            logger.error("Evening schedule send failed (%s)", type(exc).__name__)

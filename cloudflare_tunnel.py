@@ -75,9 +75,8 @@ class QuickTunnel:
             raise RuntimeError(f"cloudflared is missing: {_EXE}")
         _terminate_stale_process()
         self._thread.start()
-        if not self._ready.wait(timeout):
-            self.stop()
-            raise RuntimeError("Cloudflare did not provide a Quick Tunnel URL")
+        if timeout > 0 and not self._ready.wait(timeout):
+            logger.warning("Cloudflare is still connecting; supervisor will keep retrying")
         return self.public_url
 
     def _spawn(self) -> subprocess.Popen:
@@ -164,5 +163,5 @@ class QuickTunnel:
 
 def start_quick_tunnel(origin_url: str, on_url: Callable[[str], None]) -> QuickTunnel:
     tunnel = QuickTunnel(origin_url, on_url)
-    tunnel.start()
+    tunnel.start(timeout=0)
     return tunnel

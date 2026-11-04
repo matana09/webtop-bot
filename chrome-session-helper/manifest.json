@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "WEBTOP Session Helper",
+  "version": "1.0.0",
+  "description": "Transfer WEBTOP's session cookie only to your local school bot after normal website sign-in.",
+  "permissions": [
+    "cookies",
+    "storage",
+    "alarms"
+  ],
+  "host_permissions": [
+    "https://webtopserver.smartschool.co.il/*",
+    "http://127.0.0.1/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "WEBTOP Session Helper",
+    "default_popup": "popup.html"
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxaQ9g8KzCYT/fnUC8W03am6KeT2QkPHaYoSjxVECTYP9lrJ6vSdVIG2wcMK7rc+pFDKtalMO6Epyt4Ovt0Y0aJXGWJNOwcEExRn8myJ570edqk6twSJZGsKEXyzcAbfiSE32RQp+68nvRnz9XzulgmLXCJyPjXE410ArgxebnaHi3DDL4nqtOoBLZEMtn9ViJx6AgxpoH6oR5jOekqsez0lFQ6gKj0xS0h/EYUAsy1dF0J/6V/GvlOB06cq08ZkFHRvFM9Z9X2i63lzSPTl5hk+Wf4LurEwmUqnzcUbJqC7LrmHVQVMnkmORt60DU865157dpjq+0dnQ3tnM9DK5hQIDAQAB"
+}

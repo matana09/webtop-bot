@@ -1,0 +1,8 @@
+{
+  "class_name": "Example class",
+  "timezone": "Asia/Jerusalem",
+  "reminder_hour": 17,
+  "days_before": [7, 1],
+  "events": [],
+  "notes": []
+}

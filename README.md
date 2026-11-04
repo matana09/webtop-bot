@@ -10,8 +10,10 @@ A Telegram bot that pulls a student's data from **SmartSchool / Webtop**
 school system and shows it in Telegram: schedule, homework, grades, discipline
 events and school messages — plus a daily summary and a weekly schedule image.
 
-Everything runs on your own machine. Your credentials stay in a local `.env`
-file that is never committed.
+The bot runs on your computer. Credentials and imported browser sessions are
+local configuration, excluded from Git. WEBTOP receives authentication requests;
+Telegram or your optional WhatsApp gateway receives the school content you
+request. The optional signature canvas uses a public HTTPS tunnel.
 
 ## Preview
 
@@ -58,9 +60,10 @@ pip install -r requirements.txt
 
 **2. Create your settings file**
 
-All your logins live in one file on your own computer, called `.env`. Nothing is
-typed into Telegram, and nothing is sent anywhere except to the school's own
-website when the bot logs in for you.
+Create a local `.env` file for your own account. Never send passwords, cookies,
+or pairing codes in Telegram, WhatsApp, issues, or pull requests. Authentication
+is sent to WEBTOP; requested messages and attachments are sent through the
+selected chat service.
 
 Make the file by copying the example:
 
@@ -165,6 +168,42 @@ changes as private: they can identify a child, class, teachers, school, city, or
 after-school program. Review `git diff` before every commit and never publish
 those local values.
 
+## Browser-cookie login (Windows)
+
+Cookie import is optional. Sign in normally on the official WEBTOP website,
+including any verification it requires. Run `python reconnect_webtop.py`, open
+`http://127.0.0.1:8767/`, and paste only your own `webToken` cookie into the local
+form. The receiver validates it with WEBTOP and stores it under `logs/` using
+Windows account encryption. The bot must run under that same Windows account.
+The cookie is never entered into a chat or checked into this repository.
+
+For automatic transfer from Chrome, follow
+[the session helper instructions](chrome-session-helper/README.md). Use the
+helper shipped in this repository; its public identity is independent of any
+private installation. A new cookie does not extend its server-side expiry.
+The existing password login remains a fallback when no imported cookie exists.
+
+## Optional WhatsApp adapter
+
+`whatsapp_bot.py` connects to a separately installed OpenWA gateway. Copy
+`.env.whatsapp.example` to `.env.whatsapp` and set the local gateway URL, API-key
+file, session ID, bot number, allowed sender numbers, webhook secret, and family
+group ID. The gateway must send signed `message.received` webhooks to
+`http://127.0.0.1:8766/webhook` using the configured HMAC secret. Keep the gateway
+on loopback and run `python whatsapp_bot.py`. The adapter starts the cookie
+receiver too; do not also start `reconnect_webtop.py` on the same port.
+
+Free-text requests are parsed locally without a model API. Automatic alerts go
+to the configured family group. This repository contains no gateway account,
+telephone numbers, real group IDs, or browser profile.
+
+School reminders use `school_calendar.json`, which is ignored by Git. Copy
+`school_calendar.example.json` and fill it in locally. Without a local file the
+empty example is used, so no real school dates are assumed. Timetable overrides,
+supplies, and vacations also ship empty. Keep your personal configuration local.
+The older printable guide describes Telegram setup; use the instructions above
+for cookie import and WhatsApp.
+
 ## Security
 
 - **The bot never asks for your password in Telegram.** It is read once from
@@ -175,14 +214,22 @@ those local values.
 - Access is **fail-closed**: an empty `ALLOWED_CHAT_IDS` denies everyone rather than allowing everyone.
 - Every update passes a single authorization gate before any handler runs, with per-chat rate limiting.
 - A random device id is generated on first run and stored in `.device_id`. It is local to your install.
-- The raw-data debug command is not included, and logs avoid student names,
-  usernames, chat IDs, and complete API payloads.
+- The raw-data debug command is not included. Application diagnostics avoid
+  deliberate username, chat-ID, and complete API-payload dumps. Treat all runtime
+  logs and delivery databases as private and never publish them.
 - The signature server binds only to loopback. Submissions require a short-lived,
   single-use launch token plus authenticated Telegram Mini App data, and the
   endpoint limits body size and request rate.
 
 If you fork or share your copy, double-check with `git status` that none of those
 files are staged.
+
+## Offline checks
+
+Run `python tools/run_offline_tests.py` to test with fake credentials, temporary
+state, and external network access blocked. On Windows this includes a DPAPI
+round trip using only a dummy value. Run `node chrome-session-helper/background.test.cjs`
+for the browser helper. No test requires your own school cookie.
 
 ## Disclaimer
 

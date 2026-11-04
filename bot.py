@@ -1,6 +1,7 @@
 import asyncio
 import logging
-from telegram import Update
+import os
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -13,6 +14,7 @@ from telegram.ext import (
 from config import SIGNATURE_HOST, SIGNATURE_PORT, SIGNATURE_PUBLIC_URL, TELEGRAM_TOKEN
 from cloudflare_tunnel import start_quick_tunnel
 from webtop_service import webtop
+from resilience import ResilientBot
 from handlers.start import start_handler, tomorrow_handler, build_start_screen
 from handlers.summary import summary_handler
 from handlers.menu import NAV_LABELS, rebuild_reply_menu, reply_menu
@@ -59,7 +61,7 @@ async def post_init(app: Application):
         except Exception as exc:
             logger.error("Failed to start Cloudflare Quick Tunnel: %s", exc)
     try:
-        await webtop._ensure_client()
+        await webtop.get_raw_dashboard()
         logger.info("Webtop session ready")
     except Exception as exc:
         logger.error("Failed to init Webtop session: %s", exc)
@@ -101,17 +103,43 @@ async def error_handler(update, context):
     # handler did, and a raise here would be swallowed anyway.
     try:
         if update.callback_query:
-            await update.callback_query.answer(_ERROR_ALERT, show_alert=True)
+            query = update.callback_query
+            try:
+                await query.answer(_ERROR_ALERT, show_alert=True)
+            except Exception:
+                pass
+            buttons = []
+            if query.data and not query.data.startswith("sign:"):
+                buttons.append([InlineKeyboardButton(
+                    "🔄 נסה שוב", callback_data=query.data
+                )])
+            buttons.append([InlineKeyboardButton("🏠 תפריט ראשי", callback_data="back")])
+            await context.bot.send_message(
+                chat_id=chat.id, text=_ERROR_TEXT,
+                reply_markup=InlineKeyboardMarkup(buttons),
+            )
         elif update.effective_message:
             await update.effective_message.reply_text(_ERROR_TEXT)
     except Exception:
         logger.warning("Could not deliver the error notice to the user")
 
 
+def register_notification_jobs(app):
+    """Keep Telegram commands available while automatic notifications are paused."""
+    if os.getenv('TELEGRAM_NOTIFICATIONS_ENABLED', 'true').strip().lower() in ('false', '0', 'no', 'off'):
+        logger.info('Telegram automatic notifications disabled by configuration')
+        return
+    app.job_queue.run_repeating(check_notifications, interval=600, first=60)
+    import datetime
+    _IL = datetime.timezone(datetime.timedelta(hours=3))
+    app.job_queue.run_daily(send_daily_summary, time=datetime.time(hour=17, minute=0, tzinfo=_IL))
+    app.job_queue.run_daily(send_evening_schedule, time=datetime.time(hour=19, minute=0, tzinfo=_IL))
+
+
 def main():
     app = (
         Application.builder()
-        .token(TELEGRAM_TOKEN)
+        .bot(ResilientBot(token=TELEGRAM_TOKEN))
         .post_init(post_init)
         .post_shutdown(post_shutdown)
         .build()
@@ -122,7 +150,7 @@ def main():
         await update.message.reply_text("🔄 מאפס חיבור, מתחבר מחדש...")
         try:
             await webtop.reset()
-            await webtop._ensure_client()
+            await webtop.get_raw_dashboard()
         except Exception as exc:
             logger.error("Reset failed: %s", exc)
             await update.message.reply_text("⚠️ ההתחברות מחדש נכשלה. נסה שוב בעוד רגע.")
@@ -188,7 +216,6 @@ def main():
     app.add_handler(CommandHandler("clear", clear_handler))
     app.add_handler(CommandHandler("summary", summary_handler))
     app.add_handler(CommandHandler("testschedule", testschedule_handler))
-    app.add_handler(CommandHandler("vacations", vacations_handler))
     app.add_handler(CommandHandler("menu", menu_command))
 
     # Presses on the fixed keyboard arrive as plain text, matched here by
@@ -215,27 +242,11 @@ def main():
     # is what makes the choice survive a restart.
     rebuild_reply_menu()
 
-    # Poll for new homework / discipline every 10 minutes
-    app.job_queue.run_repeating(check_notifications, interval=600, first=60)
-
-    import datetime
-    _IL = datetime.timezone(datetime.timedelta(hours=3))  # Israel UTC+3
-
-    # Daily end-of-school summary at 17:00 (Sun-Fri)
-    app.job_queue.run_daily(
-        send_daily_summary,
-        time=datetime.time(hour=17, minute=0, tzinfo=_IL),
-    )
-
-    # Evening schedule at 19:00 — sent after the 17:00 daily summary
-    app.job_queue.run_daily(
-        send_evening_schedule,
-        time=datetime.time(hour=19, minute=0, tzinfo=_IL),
-    )
-
+    register_notification_jobs(app)
 
     logger.info("Bot starting...")
-    app.run_polling(drop_pending_updates=True)
+    # Keep retrying while Telegram or the network is unavailable at startup.
+    app.run_polling(drop_pending_updates=True, bootstrap_retries=-1)
 
 
 if __name__ == "__main__":

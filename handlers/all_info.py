@@ -31,7 +31,7 @@ async def all_info_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             (msg_data, format_messages, "הודעות"),
         ]:
             if isinstance(data, Exception):
-                sections.append(f"❌ <b>{label}</b>: <code>{data}</code>")
+                sections.append(f"❌ <b>{label}</b>: <code>{html.escape(str(data))}</code>")
             else:
                 sections.append(formatter(data))
 

@@ -11,6 +11,11 @@ import httpx
 from webtop import WebtopClient, WebtopLoginError
 from webtop.models import WebtopSession
 from config import WEBTOP_USERNAME, WEBTOP_PASSWORD, WEBTOP_DATA, WEBTOP_BASE_URL
+from resilience import SessionExpired, service_retry
+from discipline_feed import merge_discipline_notifications
+from browser_session import read_session, discard_session
+from session_alerts import record_auth_state
+from login_backoff import LoginBackoff, LoginRetryPending
 
 DEVICE_JSON = (
     '{"isMobile":false,"isTablet":false,"isDesktop":true,'
@@ -45,8 +50,21 @@ def _device_id() -> str:
 UNIQUE_ID = _device_id()
 
 
+
 class PatchedWebtopClient(WebtopClient):
     """Adds UniqueId / captcha / deviceDataJson fields missing from base library."""
+
+    async def request(self, method: str, path: str, *, headers=None, **kwargs):
+        """Keep typed HTTP errors so the service can distinguish retryable failures."""
+        await self.ensure_logged_in()
+        response = await self._http.request(method, path, headers=headers, **kwargs)
+        response.raise_for_status()
+        content_type = response.headers.get("content-type", "").lower()
+        if "text/html" in content_type or response.content.lstrip().lower().startswith(
+            (b"<!doctype html", b"<html")
+        ):
+            raise SessionExpired("Webtop returned a login page")
+        return response
 
     async def login(self) -> WebtopSession:
         logger.info("Starting Webtop login")
@@ -63,13 +81,20 @@ class PatchedWebtopClient(WebtopClient):
                 "deviceDataJson": DEVICE_JSON,
             },
         )
-        if resp.status_code != 200:
-            logger.error("Webtop login failed with status %s", resp.status_code)
-            raise WebtopLoginError(f"Login failed ({resp.status_code})")
+        resp.raise_for_status()
 
-        body = resp.json()
-        data = body.get("data", {})
-        token = data.get("token", "")
+        try:
+            body = resp.json()
+        except ValueError as exc:
+            raise WebtopLoginError("WEBTOP returned an unreadable sign-in response. Try signing in on its website.") from exc
+        data = body.get('data') if isinstance(body, dict) else None
+        if not isinstance(data, dict) or body.get('status') is False:
+            raise WebtopLoginError("WEBTOP rejected sign-in without account data. Check sign-in and verification on the school website.")
+        if body.get('message') == 'get2FA' or data.get('mustChangePassword') or data.get('isReseted'):
+            raise WebtopLoginError("WEBTOP requires interactive verification or a password update on its website.")
+        token = data.get("token")
+        if not isinstance(token, str) or not token:
+            raise WebtopLoginError("WEBTOP did not provide a login token. Check sign-in on its website.")
 
         # Set auth cookie for subsequent requests
         self._http.cookies.set("webToken", token, domain=self._http.base_url.host)
@@ -89,6 +114,7 @@ class PatchedWebtopClient(WebtopClient):
         return session
 
 logger = logging.getLogger(__name__)
+logging.getLogger("webtop.client").setLevel(logging.WARNING)
 
 
 def _current_study_year() -> int:
@@ -102,11 +128,13 @@ MAX_MESSAGE_FILE_BYTES = 20 * 1024 * 1024
 
 
 class WebtopService:
-    def __init__(self):
+    def __init__(self, login_backoff=None):
         self._client: Optional[WebtopClient] = None
         self._student_data: Dict[str, Any] = {}
         self._lock = asyncio.Lock()
         self._login_time: float = 0.0
+        self._login_retry_at: float = 0.0
+        self._login_backoff = login_backoff or LoginBackoff()
 
     async def _build_client(self) -> PatchedWebtopClient:
         kwargs: Dict[str, Any] = dict(
@@ -121,16 +149,57 @@ class WebtopService:
         return PatchedWebtopClient(**kwargs)
 
     async def _do_login(self):
-        """Create client, login, and load student/period data."""
-        if self._client:
-            try:
-                await self._client.close()
-            except Exception:
-                pass
-        self._client = await self._build_client()
-        await self._client.login()
+        """Publish a usable session only after login and dashboard both succeed."""
+        browser_token = read_session()
+        claimed = False
+        if not browser_token:
+            claimed, retry_at = self._login_backoff.claim(time.time())
+            if not claimed:
+                remaining = max(1, int((retry_at - time.time() + 59) // 60))
+                raise LoginRetryPending(f"WEBTOP sign-in is waiting before retrying (about {remaining} minutes). A new valid browser cookie can reconnect immediately.")
+        previous = self._client
+        self._client = None
+        self._login_time = 0.0
+        self._student_data = {}
+        try:
+            if previous:
+                await previous.close()
+            self._client = await self._build_client()
+            if browser_token:
+                self._client._http.cookies.set('webToken', browser_token,
+                                               domain=self._client._http.base_url.host)
+                self._client._session = WebtopSession(token=browser_token)
+            else:
+                await self._client.login()
+            await self._load_student_data()
+        except BaseException as exc:
+            failed = self._client
+            self._client = None
+            self._student_data = {}
+            auth_rejected = (isinstance(exc, (WebtopLoginError, SessionExpired))
+                             or isinstance(exc, httpx.HTTPStatusError)
+                             and exc.response.status_code in (401, 403))
+            if claimed:
+                if auth_rejected:
+                    retry_at = self._login_backoff.failed(time.time())
+                    self._login_retry_at = time.monotonic() + max(0, retry_at - time.time())
+                else:
+                    self._login_backoff.release()
+            if browser_token and (isinstance(exc, (WebtopLoginError, SessionExpired, RuntimeError))
+                                  or isinstance(exc, httpx.HTTPStatusError)
+                                  and exc.response.status_code in (401, 403)):
+                discard_session(browser_token)
+            if (isinstance(exc, (WebtopLoginError, SessionExpired))
+                    or isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (401, 403)
+                    or browser_token and isinstance(exc, RuntimeError)):
+                record_auth_state('blocked')
+            if failed:
+                await failed.close()
+            raise
         self._login_time = time.monotonic()
-        await self._load_student_data()
+        self._login_retry_at = 0.0
+        self._login_backoff.succeeded()
+        record_auth_state('ready')
 
     async def _ensure_client(self) -> WebtopClient:
         age = time.monotonic() - self._login_time
@@ -140,35 +209,19 @@ class WebtopService:
             await self._do_login()
         return self._client
 
-    async def _call(self, coro):
-        """Run an API coroutine, retrying once on auth/session failure."""
-        try:
-            return await coro
-        except Exception as exc:
-            err = str(exc).lower()
-            if any(x in err for x in ("401", "403", "unauthorized", "login", "token", "expired", "session")):
-                logger.warning("Authentication expired; resetting the session and retrying")
-                self._client = None
-                self._login_time = 0.0
-                await self._ensure_client()
-                return await coro
-            raise
-
     async def _load_student_data(self):
-        try:
-            dashboard = await self._client.get_students()
-            if isinstance(dashboard, dict) and "data" in dashboard:
-                data = dashboard["data"]
-                if isinstance(data, dict) and "childrens" in data:
-                    children = data["childrens"]
-                    if children and isinstance(children, list):
-                        self._student_data = children[0]
-                        logger.info("Student profile loaded")
-        except Exception:
-            logger.exception("Failed to load the student profile")
+        dashboard = await self._client.get_students()
+        if isinstance(dashboard, dict):
+            data = dashboard.get("data") or {}
+            children = data.get("childrens") if isinstance(data, dict) else None
+            if children and isinstance(children, list) and isinstance(children[0], dict):
+                self._student_data = children[0]
+                logger.info("Student dashboard loaded")
+                return
+        raise RuntimeError("Webtop did not return the student dashboard")
 
-    # periodID is inert on the observed API paths, and the endpoints answer
-    # identically for periodID 0 and for the previous year's id —
+    # periodID is inert. GetStudyYears 404s at this school on every path, and
+    # the endpoints answer identically for periodID 0 and for last year's id —
     # the server resolves the year from studyYear alone. The old code chased
     # the id through a grades fallback that could only ever set a value that
     # changed nothing, so the whole probe is gone. Verified 2026-09-01 against
@@ -209,11 +262,12 @@ class WebtopService:
 
     # ── public API ────────────────────────────────────────────────────────────
 
+    @service_retry()
     async def get_schedule(self, week_index: int = 0) -> Any:
         async with self._lock:
             client = await self._ensure_client()
             study_year = _current_study_year()
-            resp = await self._call(client.request(
+            resp = await client.request(
                 "POST",
                 "/server/api/PupilCard/GetPupilScheduale",
                 json={
@@ -228,15 +282,16 @@ class WebtopService:
                     "periodID": 0,
                     "periodName": "",
                 },
-            ))
+            )
             if resp.status_code != 200:
                 raise Exception(f"Schedule request failed ({resp.status_code}): {resp.text[:300]}")
             return resp.json()
 
+    @service_retry()
     async def get_homework(self, week_index: int = 0) -> Any:
         async with self._lock:
             client = await self._ensure_client()
-            resp = await self._call(client.request(
+            resp = await client.request(
                 "POST",
                 "/server/api/PupilCard/GetPupilLessonsAndHomework",
                 json={
@@ -251,29 +306,27 @@ class WebtopService:
                     "periodID": 0,
                     "periodName": "",
                 },
-            ))
+            )
             if resp.status_code != 200:
                 raise Exception(f"GetPupilLessonsAndHomework failed ({resp.status_code})")
             return resp.json()
 
+    @service_retry()
     async def get_notifications(self) -> Any:
         async with self._lock:
             client = await self._ensure_client()
-            return await self._call(client.get_preview_unread_notifications())
+            return await client.get_preview_unread_notifications()
 
+    @service_retry()
     async def get_messages(self, page_id: int = 1) -> Any:
         async with self._lock:
             client = await self._ensure_client()
-            return await self._call(client.get_messages_inbox(page_id=page_id))
+            return await client.get_messages_inbox(page_id=page_id)
 
+    @service_retry()
     async def get_message_details(self, message_id: str) -> Any:
-        """Fetch the full inbox message; the inbox list contains metadata only."""
-        try:
-            return await self._get_message_details_once(message_id)
-        except Exception:
-            logger.warning("Message detail request failed; refreshing the session")
-            await self.reset()
-            return await self._get_message_details_once(message_id)
+        """Fetch the full inbox message with bounded retries."""
+        return await self._get_message_details_once(message_id)
 
     async def _get_message_details_once(self, message_id: str) -> Any:
         async with self._lock:
@@ -299,18 +352,10 @@ class WebtopService:
                 raise RuntimeError("Webtop did not return the inbox message details")
             return payload
 
+    @service_retry()
     async def download_message_file(self, file_info: dict) -> tuple[bytes, str]:
-        """Download and validate an attachment, refreshing auth once if needed."""
-        try:
-            return await self._download_message_file_once(file_info)
-        except (FileNotFoundError, ValueError):
-            raise
-        except Exception as exc:
-            logger.warning(
-                "Attachment request failed; refreshing the session: %s", exc
-            )
-            await self.reset()
-            return await self._download_message_file_once(file_info)
+        """Download a validated attachment with the same read retry policy."""
+        return await self._download_message_file_once(file_info)
 
     async def _download_message_file_once(
         self, file_info: dict
@@ -335,10 +380,7 @@ class WebtopService:
                 raise ValueError("Attachment URL is outside the Webtop server")
 
             async with client._http.stream("GET", absolute_url) as response:
-                if response.status_code != 200:
-                    raise Exception(
-                        f"Attachment download failed ({response.status_code})"
-                    )
+                response.raise_for_status()
                 content_length = response.headers.get("content-length")
                 if content_length and int(content_length) > MAX_MESSAGE_FILE_BYTES:
                     raise ValueError("Attachment is larger than 20 MB")
@@ -354,7 +396,7 @@ class WebtopService:
                 if "text/html" in content_type or leading.startswith(
                     (b"<!doctype html", b"<html")
                 ):
-                    raise RuntimeError(
+                    raise SessionExpired(
                         "Webtop returned an HTML page instead of the attachment"
                     )
                 # These are error responses, not documents. Do not substitute
@@ -363,6 +405,7 @@ class WebtopService:
                     raise FileNotFoundError("Webtop attachment download returned no file")
         return bytes(content), filename
 
+    @service_retry(read_only=False)
     async def save_message_signature(
         self,
         message_id: str,
@@ -370,14 +413,17 @@ class WebtopService:
         signature: str,
         option_id: Any = None,
         notes: str = "",
+        *,
+        signer_id: str,
     ) -> Any:
         """Submit a parent signature for an eligible inbox message."""
         async with self._lock:
             client = await self._ensure_client()
-            session = getattr(client, "_session", None)
-            signer_id = getattr(session, "user_id", None)
-            if signer_id is None:
-                raise Exception("Webtop signer ID is unavailable")
+            # WEBTOP signs with the encrypted parent ID, not the login's
+            # userId. The current permission form supplies signerIdToken even
+            # when a browser cookie restored the session without login data.
+            if not isinstance(signer_id, str) or not signer_id.strip():
+                raise ValueError("Webtop permission signer token is unavailable")
 
             payload = {
                 "messageId": message_id,
@@ -398,6 +444,7 @@ class WebtopService:
                 raise Exception(f"SaveMessageSignature failed ({resp.status_code})")
             return resp.json()
 
+    @service_retry()
     async def get_discipline_events(self) -> Any:
         async with self._lock:
             client = await self._ensure_client()
@@ -419,8 +466,17 @@ class WebtopService:
             )
             if resp.status_code != 200:
                 raise Exception(f"GetPupilDiciplineEvents failed ({resp.status_code})")
-            return resp.json()
+            data = resp.json()
+            if isinstance(data, dict) and data.get('status') and isinstance(data.get('data'), dict):
+                try:
+                    preview = await client.get_preview_unread_notifications()
+                    data = merge_discipline_notifications(data, preview, self.encrypted_student_id)
+                except Exception as exc:
+                    # Keep the valid pupil-card feed usable during a menu-feed outage.
+                    logger.warning('Discipline notification supplement failed: %s', type(exc).__name__)
+            return data
 
+    @service_retry()
     async def get_grades(self) -> Any:
         async with self._lock:
             client = await self._ensure_client()
@@ -444,6 +500,7 @@ class WebtopService:
                 raise Exception(f"GetPupilGrades failed ({resp.status_code})")
             return resp.json()
 
+    @service_retry()
     async def get_raw_dashboard(self) -> Any:
         async with self._lock:
             client = await self._ensure_client()
@@ -451,10 +508,12 @@ class WebtopService:
 
     async def reset(self):
         async with self._lock:
-            if self._client:
-                await self._client.close()
+            client = self._client
             self._client = None
+            self._login_time = 0.0
             self._student_data = {}
+            if client:
+                await client.close()
 
     async def close(self):
         if self._client:

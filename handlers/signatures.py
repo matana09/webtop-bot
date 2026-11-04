@@ -219,7 +219,7 @@ async def signature_callback_handler(
 
     if action == "open" and len(parts) == 4:
         if not _public_url.startswith("https://"):
-            await query.answer("שירות החתימה עדיין לא הוגדר", show_alert=True)
+            await query.answer("שירות החתימה מתחבר. נסו שוב בעוד רגע.", show_alert=True)
             return
         try:
             month_offset = int(parts[2])
@@ -298,13 +298,15 @@ async def signature_callback_handler(
             student_id=pending["student_id"],
             signature=pending["data_url"],
             option_id=option_id,
+            signer_id=signature.get("signerIdToken"),
         )
         if not isinstance(result, dict) or not result.get("data"):
             raise Exception("Webtop did not confirm the signature")
     except Exception as exc:
         logger.error("Could not save Webtop signature: %s", exc)
         await query.edit_message_caption(
-            caption="⚠️ החתימה לא נשלחה ל-Webtop.\nאפשר לנסות שוב או לבטל.",
+            caption=("⚠️ לא התקבל אישור לשמירת החתימה ב-Webtop.\n"
+                     "בדקו ב-Webtop אם החתימה נשמרה לפני ניסיון נוסף."),
             reply_markup=_confirmation_markup(nonce),
         )
         return
